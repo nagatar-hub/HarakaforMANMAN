@@ -4,7 +4,7 @@ import {
   calculateBoxPriceHigh, calculateBuyPriceHigh, isBuiltInOrderListExclusion,
   normalizeStorePricingSettings, tokyoBusinessDate,
   fetchShinsokuPostalProducts, matchShinsokuPostalProducts,
-  type PostalCandidate, type StorePricingSettings, type Franchise,
+  type PostalCandidate, type ShinsokuPostalProduct, type StorePricingSettings, type Franchise,
 } from '@haraka/shared';
 import { createSupabaseClientFromSecrets } from '../lib/supabase.js';
 import { isBoxRow } from '../lib/box-row.js';
@@ -16,11 +16,13 @@ const PAGE_SIZE = 500;
 type OrderRow = { id: string; excel_product_id: string; franchise: string; card_name: string;
   list_no: string | null; grade: string | null; match_status: string };
 type CheckerProduct = { source_product_id: number; category: string; name: string;
-  full_name: string | null; model_number: string | null };
-type CheckerOffer = { source_product_id: number; shop_id: number; condition_id: number; edition_id: number; edition_name?: string | null };
+  full_name: string | null; model_number: string | null; image_url?: string | null };
+type CheckerOffer = { source_product_id: number; shop_id: number; condition_id: number; edition_id: number;
+  edition_name?: string | null; buy_price?: number };
+type TokyoCandidate = PostalCandidate & { sourceProductId?: number; conditionId?: number };
 
-export function tokyoProductCandidates(orderRows: OrderRow[], products: CheckerProduct[], offers: CheckerOffer[]): PostalCandidate[] {
-  const candidates: PostalCandidate[] = [];
+export function tokyoProductCandidates(orderRows: OrderRow[], products: CheckerProduct[], offers: CheckerOffer[]): TokyoCandidate[] {
+  const candidates: TokyoCandidate[] = [];
   for (const row of orderRows) {
     if (['excluded', 'invalid'].includes(row.match_status) || isBuiltInOrderListExclusion(row.card_name)) continue;
     const grade = (row.grade ?? '').normalize('NFKC').replace(/\s/g, '').toUpperCase();
@@ -43,9 +45,76 @@ export function tokyoProductCandidates(orderRows: OrderRow[], products: CheckerP
     if (seen.has(key)) continue;
     seen.add(key);
     candidates.push({ source, id, franchise, name: offer.edition_id ? `${product.name} [${offer.edition_name || `edition:${offer.edition_id}`}]` : product.name,
-      modelNumber: product.model_number, productType: offer.condition_id === 1 ? 'PSA10' : 'BOX' });
+      modelNumber: product.model_number, productType: offer.condition_id === 1 ? 'PSA10' : 'BOX',
+      sourceProductId: offer.source_product_id, conditionId: offer.condition_id });
   }
   return candidates;
+}
+
+/** Checker already carries Shinsoku prices under shop 22 for the same canonical product. */
+export function matchCheckerPostalOffers(candidates: TokyoCandidate[], products: CheckerProduct[], offers: CheckerOffer[]) {
+  const productById = new Map(products.map(product => [product.source_product_id, product]));
+  const postalOfferByProduct = new Map<string, CheckerOffer>();
+  for (const offer of offers) {
+    if (offer.shop_id !== 22 || ![1, 2].includes(offer.condition_id)) continue;
+    const key = `${offer.source_product_id}:${offer.condition_id}`;
+    const existing = postalOfferByProduct.get(key);
+    if (!existing || (offer.buy_price ?? 0) > (existing.buy_price ?? 0)
+      || ((offer.buy_price ?? 0) === (existing.buy_price ?? 0) && offer.edition_id < existing.edition_id)) {
+      postalOfferByProduct.set(key, offer);
+    }
+  }
+  const matched = new Map<string, { product: ShinsokuPostalProduct; sources: PostalCandidate[] }>();
+  const unmatched: { candidate: PostalCandidate; reason: 'not_found' | 'missing_price' }[] = [];
+  for (const candidate of candidates) {
+    if (candidate.sourceProductId == null || candidate.conditionId == null) continue;
+    const product = productById.get(candidate.sourceProductId);
+    if (!product) throw new Error('買取チェッカーの商品・掲載一覧が一致しません');
+    const offer = postalOfferByProduct.get(`${candidate.sourceProductId}:${candidate.conditionId}`);
+    const source: PostalCandidate = { source: candidate.source, id: candidate.id, franchise: candidate.franchise,
+      name: candidate.name, modelNumber: candidate.modelNumber, productType: candidate.productType };
+    if (!offer) { unmatched.push({ candidate: source, reason: 'not_found' }); continue; }
+    if (!offer.buy_price) { unmatched.push({ candidate: source, reason: 'missing_price' }); continue; }
+    const id = `checker:${candidate.sourceProductId}:${candidate.conditionId}`;
+    const result = matched.get(id) ?? { product: { id, franchise: candidate.franchise, name: product.name,
+      modelNumber: product.model_number, productType: candidate.productType, price: offer.buy_price,
+      imageUrl: product.image_url ?? null }, sources: [] };
+    if (!result.sources.some(item => item.source === source.source && item.id === source.id)) result.sources.push(source);
+    matched.set(id, result);
+  }
+  return { matched: [...matched.values()], unmatched };
+}
+
+export function mergeTokyoPostalMatches(
+  publicResult: ReturnType<typeof matchShinsokuPostalProducts>,
+  checkerResult: ReturnType<typeof matchCheckerPostalOffers>,
+) {
+  const matched = new Map(publicResult.matched.map(item => [item.product.id,
+    { product: item.product, sources: [...item.sources] }]));
+  const publicProductBySource = new Map<string, string>();
+  for (const item of publicResult.matched) {
+    for (const source of item.sources) publicProductBySource.set(`${source.source}:${source.id}`, item.product.id);
+  }
+  const claimedPublicIds = new Set<string>();
+  for (const item of checkerResult.matched) {
+    const candidatePublicId = item.sources.map(source => publicProductBySource.get(`${source.source}:${source.id}`)).find(Boolean);
+    const publicId = candidatePublicId && !claimedPublicIds.has(candidatePublicId) ? candidatePublicId : undefined;
+    if (publicId) claimedPublicIds.add(publicId);
+    const id = publicId ?? item.product.id;
+    const target = matched.get(id) ?? { product: item.product, sources: [] };
+    target.product = { ...item.product, id };
+    for (const source of item.sources) {
+      if (!target.sources.some(existing => existing.source === source.source && existing.id === source.id)) target.sources.push(source);
+    }
+    matched.set(id, target);
+  }
+  const satisfied = new Set([...matched.values()].flatMap(item => item.sources.map(source => `${source.source}:${source.id}`)));
+  const unmatched = new Map<string, (typeof publicResult.unmatched)[number]>();
+  for (const item of [...checkerResult.unmatched, ...publicResult.unmatched]) {
+    const key = `${item.candidate.source}:${item.candidate.id}`;
+    if (!satisfied.has(key) && !unmatched.has(key)) unmatched.set(key, item as (typeof publicResult.unmatched)[number]);
+  }
+  return { matched: [...matched.values()], unmatched: [...unmatched.values()] };
 }
 
 async function allRows<T>(db: SupabaseClient, table: string, filters: Record<string, string>, order: string, select = '*'): Promise<T[]> {
@@ -107,7 +176,10 @@ export async function buildTokyoBuybackSnapshot(db: SupabaseClient, now = new Da
   const sourceCounts = Object.fromEntries(['kecak', 'toreca_bank', 'avirile'].map(source => [source, candidates.filter(row => row.source === source).length]));
   if (Object.values(sourceCounts).some(count => count === 0)) throw new Error('3つの商品一覧のいずれかが空です');
   const sourceProducts = await fetchShinsokuPostalProducts({ candidates });
-  const result = matchShinsokuPostalProducts(candidates, sourceProducts);
+  // Preserve existing public Shinsoku IDs when they still match; new checker-only matches get a stable checker ID.
+  const publicResult = matchShinsokuPostalProducts(candidates, sourceProducts);
+  const checkerResult = matchCheckerPostalOffers(candidates, products, offers);
+  const result = mergeTokyoPostalMatches(publicResult, checkerResult);
   const pricedRows = result.matched.map(({ product, sources }) => ({
     id: product.id, franchise: product.franchise, product_type: product.productType === 'BOX' ? 'box' : 'psa',
     name: product.name, model_number: product.modelNumber, image_url: product.imageUrl,
