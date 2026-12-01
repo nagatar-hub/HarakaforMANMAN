@@ -8,6 +8,7 @@ export type CoverageCard = {
   id: string; franchise: string; card_name: string; list_no: string | null; grade: string | null;
   tag: string | null; rarity: string | null; image_url: string | null; alt_image_url: string | null;
   excel_product_id: string | null; source: string; db_card?: { card_name: string } | null;
+  postalObservedAt?: string;
   raw_import: { source_price: number | null; price_source: string | null; raw_row?: Record<string, unknown> | null } | null;
 };
 export type OriparkCoverage = { runId: string; businessDate: string; fingerprint: string; cards: CoverageCard[] };
@@ -43,7 +44,39 @@ export async function loadOriparkCoverage(db: SupabaseClient): Promise<OriparkCo
   const published = new Set(catalog.filter(p => p.status === 'generated' && ['store', 'postal'].includes(p.kind))
     .flatMap(p => p.card_ids));
   const selected = cards.filter(card => published.has(card.id));
-  if (!published.size || selected.length !== published.size) throw new Error('Oripark掲載商品とprepared_cardが一致しません');
+  if (!published.size) throw new Error('Oripark掲載基準Runに生成済みの商品がありません');
+  if (selected.length !== published.size) {
+    const missing = new Set(published);
+    for (const card of selected) missing.delete(card.id);
+    const { data, error } = await db.from('oripark_postal_edition').select('edition').eq('run_id', run.id).maybeSingle();
+    if (error) throw new Error(`Oripark郵送価格版の読込失敗: ${error.message}`);
+    const edition = data?.edition;
+    if (!Array.isArray(edition?.cardIds) || !Array.isArray(edition.products)
+      || edition.cardIds.length !== edition.products.length || new Set(edition.cardIds).size !== edition.cardIds.length) {
+      throw new Error(`Oripark掲載基準Runの郵送価格版が不完全です: ${run.id}`);
+    }
+    for (const [i, id] of edition.cardIds.entries()) {
+      if (!missing.has(id)) continue;
+      const product = edition.products[i];
+      if (!product?.name || !product.franchise || !['PSA10', 'BOX'].includes(product.productType)
+        || typeof product.sourceId !== 'string') throw new Error(`Oripark郵送商品の情報が不完全です: ${id}`);
+      // Oripark uses this deterministic ID only when the published row has no prepared_card.
+      const hex = createHash('sha256').update('oripark:postal:' + product.sourceId).digest('hex');
+      const expected = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+      if (expected !== id) throw new Error(`Oripark郵送商品と掲載IDが一致しません: ${id}`);
+      const basis = product.basis;
+      const official = basis?.rule === 'shinsoku95' && basis.officialPostal;
+      const kecak = basis?.rule === 'kecak85' && product.sourceId.startsWith('kecak:');
+      selected.push({ id, franchise: product.franchise, card_name: product.name, grade: product.productType,
+        list_no: product.modelNumber, tag: product.productType === 'BOX' ? 'BOX' : null, rarity: null,
+        image_url: product.imageUrl, alt_image_url: null, source: 'oripark_postal_edition',
+        excel_product_id: official ? official.itemId : kecak ? product.sourceId.slice(6) : null,
+        postalObservedAt: official ? official.observedAt : `${edition.date}T00:00:00+09:00`,
+        raw_import: { source_price: basis?.sourcePrice, price_source: official ? 'shinsoku' : kecak ? 'kecak' : null } });
+      missing.delete(id);
+    }
+    if (missing.size) throw new Error(`Oripark掲載商品をprepared_cardと郵送価格版で特定できません: ${run.id} ${missing.size}件`);
+  }
   const basis = { runId: run.id as string, businessDate: order.data.business_date as string, cards: selected };
   return { ...basis, fingerprint: createHash('sha256').update(JSON.stringify(basis)).digest('hex') };
 }
@@ -75,9 +108,10 @@ const editionImageOf = (card: CoverageCard): string | null => {
   return image?.startsWith('https://') ? image : null;
 };
 const exactSourceMatch = (card: CoverageCard, product: Comparison['products'][number]): boolean =>
-  card.source === 'order_list' && !!card.excel_product_id && product.franchise === card.franchise
+  (card.source === 'order_list' || card.source === 'oripark_postal_edition') && !!card.excel_product_id && product.franchise === card.franchise
   && product.product_type === (typeOf(card) === 'BOX' ? 'box' : 'psa')
-  && product.origins.some(origin => origin.source === 'kecak' && origin.id === card.excel_product_id);
+  && product.origins.some(origin => origin.source === (card.source === 'order_list' ? 'kecak' : card.raw_import?.price_source)
+    && origin.id === card.excel_product_id);
 
 /** Published rows with separate source IDs and artwork must not share a name-based price. */
 function separatedEditions(cards: CoverageCard[], products: Comparison['products'], reject: (card: CoverageCard, reason: string) => void): Map<string, NonNullable<CoverageItem['edition']>> {
@@ -124,6 +158,7 @@ export function coverageMatches(card: CoverageCard, product: Comparison['product
   const productType = product.product_type === 'box' ? 'BOX' : 'PSA10';
   if (product.franchise !== card.franchise || productType !== typeOf(card)) return false;
   if (exactSourceMatch(card, product)) return true;
+  if (card.source === 'oripark_postal_edition' && product.origins.some(o => o.source === card.raw_import?.price_source)) return false;
   const expected = keys(card);
   return [identity({ franchise: product.franchise, name: product.name, modelNumber: product.model_number, productType }),
     ...product.origins.map(o => identity(o))].some(key => expected.has(key));
@@ -169,7 +204,10 @@ export function completeOriparkCoverage(result: Comparison, baseline: OriparkCov
       }
     }
     if (!matches.length) {
-      if (!Number.isInteger(age) || age < 0 || age > maxAgeDays) { reject(card, `Oripark補完価格の鮮度が不足しています: ${baseline.businessDate} ${card.card_name}`); continue; }
+      const observedAt = card.postalObservedAt ?? `${baseline.businessDate}T00:00:00+09:00`;
+      const observedDay = Math.floor((Date.parse(observedAt) + 9 * 3600000) / 86400000);
+      const sourceAge = Date.parse(businessDate) / 86400000 - observedDay;
+      if (!Number.isInteger(age) || age < 0 || age > maxAgeDays || !Number.isInteger(sourceAge) || sourceAge < 0 || sourceAge > maxAgeDays) { reject(card, `Oripark補完価格の鮮度が不足しています: ${baseline.businessDate} ${card.card_name}`); continue; }
       // Oripark keeps order_list as the import origin even when its BOX price
       // was replaced. The price provenance, not the import origin, selects Tokyo's rate.
       const override = typeOf(card) === 'BOX' ? card.raw_import?.raw_row?.pokemon_box_price_source : null;
@@ -182,7 +220,7 @@ export function completeOriparkCoverage(result: Comparison, baseline: OriparkCov
       if (!['kecak', 'shinsoku', 'extoreca'].includes(source ?? '') || !card.excel_product_id) { reject(card, `Oripark補完商品の元価格を特定できません: ${card.id}`); continue; }
       const single = compareOne({ source: source as TokyoCandidate['source'], id: card.excel_product_id,
         franchise: card.franchise, name: edition?.name ?? card.card_name, modelNumber: card.list_no, productType: typeOf(card),
-        sourcePrice: card.raw_import!.source_price, observedAt: `${baseline.businessDate}T00:00:00+09:00` });
+        sourcePrice: card.raw_import!.source_price, observedAt });
       if (edition && single.products.length === 1) {
         const previousId = single.products[0].id;
         const productId = `TOKYO_${createHash('sha256').update(JSON.stringify([

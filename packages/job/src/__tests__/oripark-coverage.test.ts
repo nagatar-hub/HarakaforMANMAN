@@ -301,3 +301,28 @@ test('published coverage loads and fingerprints price override metadata', async 
   const changed = await loadOriparkCoverage(db as any);
   expect(changed.fingerprint).not.toBe(first.fingerprint);
 });
+
+test('published postal-only IDs resolve in the same run with the official base price and timestamp', async () => {
+  const id = '2b9f9316-b6df-58bb-a74d-735a2821500a';
+  const product = { sourceId: 'shinsoku:postal:IAP2500002703', name: 'テストBOX', productType: 'BOX',
+    modelNumber: null, franchise: 'Pokemon', imageUrl: card.image_url, priceHigh: 38000,
+    basis: { rule: 'shinsoku95', sourcePrice: 40000, officialPostal: { itemId: 'IAP2500002703', observedAt: '2026-11-16T02:00:00Z' } } };
+  const edition = { products: [product], cardIds: [id], date: '2026-11-16' };
+  const db = { from(table: string) {
+    const query: any = {};
+    for (const method of ['select', 'eq', 'not', 'order', 'limit']) query[method] = () => query;
+    query.single = async () => ({ data: { business_date: edition.date } });
+    query.maybeSingle = async () => ({ data: table === 'run' ? { id: 'run', order_list_import_id: 'order' } : { edition } });
+    query.range = async () => ({ data: table === 'prepared_card' ? [card] : [
+      { status: 'generated', kind: 'store', card_ids: [card.id] }, { status: 'generated', kind: 'postal', card_ids: [id] }] });
+    return query;
+  } };
+  const basis = await loadOriparkCoverage(db as any);
+  expect(basis.cards.map(row => row.id)).toEqual([card.id, id]);
+  const result = compare();
+  completeOriparkCoverage(result, basis, edition.date, 1, c => compare([c]));
+  expect(result.products.find(p => p.id === 'IAP2500002703')?.origins[0]).toMatchObject({
+    source: 'shinsoku', rawPrice: 40000, observedAt: product.basis.officialPostal.observedAt });
+  edition.cardIds = ['wrong'];
+  await expect(loadOriparkCoverage(db as any)).rejects.toThrow('特定できません');
+});
