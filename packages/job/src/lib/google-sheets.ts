@@ -54,6 +54,7 @@ interface SheetErrorResponse {
 }
 
 interface SpreadsheetMetadataResponse {
+  namedRanges?: Array<{ name: string; namedRangeId: string }>;
   sheets?: Array<{
     properties: {
       sheetId: number;
@@ -233,9 +234,10 @@ export async function appendSheetValues(params: {
 export async function replaceSheetValues(params: {
   accessToken: string;
   spreadsheetId: string;
-  sheetId: number;
+  sheetId: number | string;
   values: SheetCellValue[][];
   columnCount: number;
+  writeGuard?: { name: string; checkSource: () => Promise<void> };
 }): Promise<void> {
   if (params.values.length === 0) {
     throw new Error('シート置換値にはヘッダー行が必要です');
@@ -248,7 +250,8 @@ export async function replaceSheetValues(params: {
   }
 
   const metadataUrl = `${GOOGLE_SHEETS_API_BASE}/${params.spreadsheetId}`
-    + '?fields=sheets(properties(sheetId,title,gridProperties(rowCount,columnCount)))';
+    + '?fields=sheets(properties(sheetId,title,gridProperties(rowCount,columnCount)))'
+    + (params.writeGuard ? ',namedRanges(name,namedRangeId)' : '');
   let metadataResponse: Response;
   try {
     metadataResponse = await fetch(metadataUrl, {
@@ -269,7 +272,8 @@ export async function replaceSheetValues(params: {
   }
 
   const metadata = metadataData as SpreadsheetMetadataResponse;
-  const targetSheet = metadata.sheets?.find(sheet => sheet.properties.sheetId === params.sheetId);
+  const targetSheet = metadata.sheets?.find(({ properties }) => typeof params.sheetId === 'number'
+    ? properties.sheetId === params.sheetId : properties.title === params.sheetId);
   if (!targetSheet) {
     throw new Error(`出力先シートが見つかりません (sheetId=${params.sheetId})`);
   }
@@ -277,11 +281,23 @@ export async function replaceSheetValues(params: {
   const currentRowCount = targetSheet.properties.gridProperties?.rowCount ?? 0;
   const requiredRowCount = params.values.length;
   const requests: Record<string, unknown>[] = [];
+  const sheetId = targetSheet.properties.sheetId;
+  if (params.writeGuard) {
+    // A competing writer consumes the previous named range ID. Sheets rejects
+    // the entire batch if that ID (or an initially vacant name) has changed.
+    const { name, checkSource } = params.writeGuard;
+    const previous = metadata.namedRanges?.find(range => range.name === name);
+    await checkSource();
+    if (previous) requests.push({ deleteNamedRange: { namedRangeId: previous.namedRangeId } });
+    requests.push({ addNamedRange: { namedRange: { name, range: {
+      sheetId, startRowIndex: 0, endRowIndex: 1, startColumnIndex: 0, endColumnIndex: 1,
+    } } } });
+  }
 
   if (requiredRowCount > currentRowCount) {
     requests.push({
       appendDimension: {
-        sheetId: params.sheetId,
+        sheetId,
         dimension: 'ROWS',
         length: requiredRowCount - currentRowCount,
       },
@@ -291,7 +307,7 @@ export async function replaceSheetValues(params: {
   requests.push({
     repeatCell: {
       range: {
-        sheetId: params.sheetId,
+        sheetId,
         startRowIndex: 0,
         endRowIndex: Math.max(currentRowCount, requiredRowCount),
         startColumnIndex: 0,
@@ -305,7 +321,7 @@ export async function replaceSheetValues(params: {
   requests.push({
     updateCells: {
       start: {
-        sheetId: params.sheetId,
+        sheetId,
         rowIndex: 0,
         columnIndex: 0,
       },

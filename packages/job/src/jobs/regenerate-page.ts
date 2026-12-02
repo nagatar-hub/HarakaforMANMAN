@@ -29,6 +29,7 @@ import {
   type TokyoPelekaPostalSnapshot,
 } from '../lib/peleka-postal.js';
 import { stampPostalIdentifier } from '../lib/tokyo-peleka-postal-render.js';
+import { publishTokyoPostalSheet } from '../lib/tokyo-postal-sheet.js';
 import { applyCurrentShinsokuBoxPrices, loadShinsokuBoxPriceMap } from '../lib/shinsoku-box-price-source.js';
 import {
   formatGenerationDate,
@@ -500,6 +501,7 @@ async function _runRegeneratePage(
   if (tokyoSnapshot && pageUpdateError) {
     throw new Error(`再生成ページの保存に失敗しました: ${pageUpdateError.message}`);
   }
+  if (isPostal) await publishTokyoPostalSheet(supabase, page.run_id);
 
   // 東京はPeleka同期でページが generated に戻るまでシートが「未完了ページあり」で拒否されるため、同期後に出力する。
   if (tokyoSnapshot && !isPostal) {

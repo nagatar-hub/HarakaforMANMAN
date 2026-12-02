@@ -6,6 +6,7 @@ import { runRefreshPelekaPostal } from './jobs/refresh-peleka-postal.js';
 import { runRegeneratePage } from './jobs/regenerate-page.js';
 import { runWatchdog } from './jobs/watchdog.js';
 import { runPublishBuybackSheet } from './jobs/publish-buyback-sheet.js';
+import { publishTokyoPostalSheet } from './lib/tokyo-postal-sheet.js';
 import { runRenderCustomBuyback } from './jobs/render-custom-buyback.js';
 import { runTokyoBuybackSync } from './jobs/tokyo-buyback-sync.js';
 import { runPublishPelekaCatalog } from './jobs/publish-peleka-catalog.js';
@@ -43,6 +44,12 @@ async function main() {
         break;
       case 'publish-buyback-sheet':
         await runPublishBuybackSheet();
+        break;
+      case 'publish-tokyo-postal-sheet':
+        if (process.env.STORE_NAME !== 'manman-akihabara' || !process.env.RUN_ID || !process.env.TOKYO_POSTAL_SPREADSHEET_ID) {
+          throw new Error('Tokyo store, RUN_ID and TOKYO_POSTAL_SPREADSHEET_ID are required');
+        }
+        await publishTokyoPostalSheet(await createSupabaseClientFromSecrets(), process.env.RUN_ID);
         break;
       case 'render-custom-buyback':
         await runRenderCustomBuyback();

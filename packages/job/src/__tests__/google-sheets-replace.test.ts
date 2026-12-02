@@ -8,6 +8,26 @@ describe('replaceSheetValues', () => {
     jest.restoreAllMocks();
   });
 
+  it('revalidates the source after reading the sheet generation and replaces it atomically', async () => {
+    const fetchMock = jest.fn(async (_url: string, _init?: RequestInit) => Response.json({
+      sheets: [{ properties: { sheetId: 99, title: '郵送買取', gridProperties: { rowCount: 10 } } }],
+      namedRanges: [{ name: 'HarakaPostalPublication', namedRangeId: 'previous' }],
+    }));
+    global.fetch = fetchMock as typeof fetch;
+    const checkSource = jest.fn(async () => { expect(fetchMock).toHaveBeenCalledTimes(1); });
+    const args = { spreadsheetId: 'postal-file', sheetId: '郵送買取', accessToken: 'token',
+      values: [['商品名']], columnCount: 1, writeGuard: { name: 'HarakaPostalPublication', checkSource } };
+    await replaceSheetValues(args);
+    const { requests } = JSON.parse(String(fetchMock.mock.calls[1][1]?.body));
+    expect(requests[0].deleteNamedRange.namedRangeId).toBe('previous');
+    expect(requests[1].addNamedRange.namedRange.range.sheetId).toBe(99);
+    expect(requests[3].updateCells.start.sheetId).toBe(99);
+    fetchMock.mockClear();
+    checkSource.mockRejectedValueOnce(new Error('stale'));
+    await expect(replaceSheetValues(args)).rejects.toThrow('stale');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it('管理範囲のクリアと最新値の書き込みを1回のbatchUpdateで行う', async () => {
     const fetchMock = jest.fn(async (url: string, _init?: RequestInit) => {
       if (!url.endsWith(':batchUpdate')) {

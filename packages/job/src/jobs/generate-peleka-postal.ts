@@ -3,6 +3,7 @@ import { createSupabaseClientFromSecrets } from '../lib/supabase.js';
 import { getRequiredEnvOrSecret } from '../lib/env.js';
 import { fetchTokyoPelekaPostalSnapshot, assertTokyoPelekaPostalUnchanged } from '../lib/peleka-postal.js';
 import { renderTokyoPelekaPostalPages } from '../lib/tokyo-peleka-postal-render.js';
+import { publishTokyoPostalSheet } from '../lib/tokyo-postal-sheet.js';
 
 export async function runGeneratePelekaPostal() {
   const runId = process.env.RUN_ID;
@@ -54,4 +55,5 @@ export async function runGeneratePelekaPostal() {
     },
   });
   console.log(`[generate-peleka-postal] run=${runId} revision=${revision} pages=${count} products=${snapshot.products.length} fingerprint=${snapshot.fingerprint}`);
+  await publishTokyoPostalSheet(supabase, runId);
 }

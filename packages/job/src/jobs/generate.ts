@@ -34,6 +34,7 @@ import { getOptionalEnvOrSecret, getRequiredEnvOrSecret } from '../lib/env.js';
 import { publishCurrentTokyoPelekaCatalog } from '../lib/peleka-catalog.js';
 import { assertTokyoPelekaPostalUnchanged, fetchTokyoPelekaPostalSnapshot } from '../lib/peleka-postal.js';
 import { renderTokyoPelekaPostalPages } from '../lib/tokyo-peleka-postal-render.js';
+import { publishTokyoPostalSheet } from '../lib/tokyo-postal-sheet.js';
 import { loadStorePricingSettings } from '../lib/pricing-settings.js';
 import { applyCurrentShinsokuBoxPrices, loadShinsokuBoxPriceMap } from '../lib/shinsoku-box-price-source.js';
 import { isBoxRow } from '../lib/box-row.js';
@@ -325,6 +326,8 @@ export async function runGenerate() {
     await supabase.from('generated_page').delete().eq('run_id', run.id);
 
     let totalPages = 0;
+    let postalPageCount: number | undefined;
+    let emptyPostalCatalog = false;
     const plannedCardIds = new Set<string>();
     for (const franchise of FRANCHISES) {
       const currentPriceCards = pricedCardsByFranchise.get(franchise) ?? [];
@@ -806,6 +809,8 @@ export async function runGenerate() {
           },
         });
         totalPages += postalPages;
+        postalPageCount = postalPages;
+        emptyPostalCatalog = postalSnapshot.products.length === 0;
         console.log('[generate] Peleka東京郵送画像生成完了: ' + postalPages + 'ページ');
       } catch (error) {
         issues.report('エンジニア対応', 'Peleka連携・郵送画像（店頭画像は生成済み）', String(error));
@@ -872,6 +877,15 @@ export async function runGenerate() {
       console.error(`[generate] Google Sheet更新失敗（生成画像は完了状態を維持）: ${sheetPublishMessage}`);
     }
 
+    if (postalPageCount !== undefined) {
+      try {
+        await publishTokyoPostalSheet(supabase, run.id, postalPageCount === 0 && emptyPostalCatalog);
+      } catch (error) {
+        sheetPublishFailed = true;
+        sheetPublishMessage += ' / 郵送シート更新失敗: ' + String(error);
+        console.error('[postal-sheet]', error);
+      }
+    }
     const hasFailures = failedPages > 0 || sheetPublishFailed;
 
     if (failedPages > 0) {

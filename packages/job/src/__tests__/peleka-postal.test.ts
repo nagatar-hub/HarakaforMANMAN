@@ -5,6 +5,7 @@ import {
   parseTokyoPelekaPostalSnapshot,
 } from '../lib/peleka-postal';
 import { assertExactTokyoPelekaPostalCoverage, renderTokyoPelekaPostalPages } from '../lib/tokyo-peleka-postal-render';
+import { postalSheetValues } from '../lib/tokyo-postal-sheet';
 
 const runId = '10000000-0000-4000-8000-000000000001';
 const snapshotId = '20000000-0000-4000-8000-000000000001';
@@ -17,6 +18,16 @@ const snapshot = (overrides: Record<string, unknown> = {}) => ({
   businessDate: '2026-10-06', generatedAt: '2026-10-06T01:00:00.000Z',
   buyPriceDisplayMode: 'RANGE', boxBuybackEnabled: false, products: [product], fingerprint: 'a'.repeat(32),
   ...overrides,
+});
+
+test('public sheet contains only displayed postal prices and validates rendered page membership', () => {
+  const page = { franchise: 'Pokemon', status: 'generated' as const, card_ids: ['card'], peleka_snapshot: snapshot() };
+  const rows = (pages: (typeof page)[]) => postalSheetValues(pages, runId, snapshotId, '2026-10-06');
+  expect(rows([page])[1]).toEqual(['Pokemon', 'ピカチュウ', 'PSA10', '001/100', 12300, 9800, '2026/10/06']);
+  expect(rows([{ ...page, peleka_snapshot: snapshot({ buyPriceDisplayMode: 'UPPER_ONLY' }) }])[1][5]).toBeNull();
+  expect(() => rows([page, page])).toThrow('重複');
+  expect(() => rows([{ ...page, card_ids: [] }])).toThrow('掲載商品');
+  expect(rows([])).toHaveLength(1);
 });
 
 test('GET uses the existing bearer token and exact run/revision query, accepting zero eligible products', async () => {
