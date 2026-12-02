@@ -7,6 +7,7 @@ import {
   type TokyoPelekaPostalSnapshot,
 } from '../lib/peleka-postal.js';
 import { renderTokyoPelekaPostalPages } from '../lib/tokyo-peleka-postal-render.js';
+import { publishTokyoPostalSheet } from '../lib/tokyo-postal-sheet.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
 
@@ -18,6 +19,7 @@ export async function runRefreshPelekaPostal() {
   }
 
   const supabase = await createSupabaseClientFromSecrets();
+  let confirmedEmpty = false;
   try {
     const [{ data: refresh, error: refreshError }, { data: run, error: runError }] = await Promise.all([
       (supabase as any).from('tokyo_peleka_postal_refresh').select('request_id,status')
@@ -108,6 +110,7 @@ export async function runRefreshPelekaPostal() {
         if (error) throw new Error(`Postal refresh publication failed: ${error.message}`);
       },
     });
+    confirmedEmpty = count === 0 && snapshot.products.length === 0;
     console.log(`[refresh-peleka-postal] run=${runId} revision=${snapshot.revision} pages=${count} products=${snapshot.products.length} fingerprint=${snapshot.fingerprint}`);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -117,4 +120,5 @@ export async function runRefreshPelekaPostal() {
     if (statusError) console.error(`[refresh-peleka-postal] failure status update failed: ${statusError.message}`);
     throw error;
   }
+  await publishTokyoPostalSheet(supabase, runId, confirmedEmpty);
 }
