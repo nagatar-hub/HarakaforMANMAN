@@ -16,5 +16,5 @@ create index tokyo_store_pickup_by_date on public.tokyo_store_pickup_edition
   (business_date, checked_at desc, published_at desc, id desc);
 create index tokyo_store_pickup_by_run on public.tokyo_store_pickup_edition (run_id);
 alter table public.tokyo_store_pickup_edition enable row level security;
-revoke all on public.tokyo_store_pickup_edition from public, anon, authenticated;
+revoke all on public.tokyo_store_pickup_edition from public, anon, authenticated, service_role;
 grant select, insert on public.tokyo_store_pickup_edition to service_role;
