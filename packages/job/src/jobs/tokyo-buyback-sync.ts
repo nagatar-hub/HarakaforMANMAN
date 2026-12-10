@@ -36,9 +36,10 @@ type CheckerOffer = { source_product_id: number; shop_id: number; condition_id: 
 export type TokyoCandidate = Omit<PostalCandidate, 'source'> & { source: TokyoPriceSource; sourceProductId?: number;
   conditionId?: number; sourcePrice?: number | null; dbCardId?: string | null; imageUrl?: string | null;
   rarity?: string | null; observedAt?: string | null; priceStale?: boolean; matchName?: string;
-  shopId?: number; shopName?: string };
-type ComparedOrigin = TokyoCandidate & { rawPrice: number; highRate: number; highPrice: number;
-  lowRate: number; lowPrice: number; excluded?: true };
+  shopId?: number; shopName?: string; shopQuotes?: { shopId: number; rawPrice: number }[] };
+type ComparedPrice = { rawPrice: number; highRate: number; highPrice: number; lowRate: number; lowPrice: number };
+type ComparedOrigin = Omit<TokyoCandidate, 'shopQuotes'> & ComparedPrice & {
+  shopQuotes?: (ComparedPrice & { shopId: number })[]; excluded?: true };
 
 const median = (values: number[]): number => {
   const sorted = [...values].sort((a, b) => a - b);
@@ -208,6 +209,8 @@ export function tokyoProductCandidates(orderRows: OrderRow[], products: CheckerP
   }
   const productById = new Map(products.map(product => [product.source_product_id, product]));
   const checkerCandidates = new Map<string, TokyoCandidate>();
+  // Keep branch evidence for Peleka. Haraka still compares only the highest quote per company.
+  const shopPricesByOffer = new Map<string, Map<number, number>>();
   for (const offer of offers) {
     const shopName = BLUE_ROCKET_SHOPS.get(offer.shop_id);
     if (!shopName || ![CHECKER_PSA_CONDITION_ID, CHECKER_BOX_CONDITION_ID].includes(offer.condition_id)
@@ -218,6 +221,11 @@ export function tokyoProductCandidates(orderRows: OrderRow[], products: CheckerP
     if (!franchise) { exclude(options.reportIssue, 'エンジニア対応', product.name, `未対応の買取チェッカーカテゴリ: ${product.category}`); continue; }
     // Different editions must not silently inherit the base product's price.
     const id = `${offer.source_product_id}:${offer.condition_id}:${offer.edition_id}`;
+    if (validPrice(offer.buy_price)) {
+      const shopPrices = shopPricesByOffer.get(id) ?? new Map<number, number>();
+      shopPrices.set(offer.shop_id, Math.max(shopPrices.get(offer.shop_id) ?? 0, offer.buy_price));
+      shopPricesByOffer.set(id, shopPrices);
+    }
     const current = checkerCandidates.get(id);
     // Compare only usable prices from the same exact product/condition/edition.
     // Ties retain the smaller shop ID so response ordering cannot change provenance.
@@ -232,7 +240,12 @@ export function tokyoProductCandidates(orderRows: OrderRow[], products: CheckerP
       imageUrl: product.image_url, observedAt: offer.source_updated_at,
       shopId: offer.shop_id, shopName });
   }
-  candidates.push(...checkerCandidates.values());
+  for (const [id, candidate] of checkerCandidates) {
+    const shopPrices = shopPricesByOffer.get(id);
+    if (shopPrices) candidate.shopQuotes = [...shopPrices].sort(([left], [right]) => left - right)
+      .map(([shopId, rawPrice]) => ({ shopId, rawPrice }));
+    candidates.push(candidate);
+  }
   return candidates;
 }
 
@@ -282,10 +295,14 @@ export function compareTokyoSourceProducts(candidates: TokyoCandidate[], shinsok
       const candidate = bySource.get(source)?.[0];
       if (!candidate || !validPrice(candidate.sourcePrice)) return [];
       const rates = settings.tokyo_source_discount_rates[source];
-      const { matchName: _matchName, ...origin } = candidate;
-      return [{ ...origin, rawPrice: candidate.sourcePrice,
-        highRate: rates.high, highPrice: tokyoDisplayPrice(candidate.sourcePrice, candidate.franchise as Franchise, candidate.productType, rates.high),
-        lowRate: rates.low, lowPrice: tokyoDisplayPrice(candidate.sourcePrice, candidate.franchise as Franchise, candidate.productType, rates.low) }];
+      const { matchName: _matchName, shopQuotes, ...origin } = candidate;
+      const comparePrice = (rawPrice: number): ComparedPrice => ({
+        rawPrice,
+        highRate: rates.high, highPrice: tokyoDisplayPrice(rawPrice, candidate.franchise as Franchise, candidate.productType, rates.high),
+        lowRate: rates.low, lowPrice: tokyoDisplayPrice(rawPrice, candidate.franchise as Franchise, candidate.productType, rates.low),
+      });
+      return [{ ...origin, ...comparePrice(candidate.sourcePrice),
+        ...(shopQuotes ? { shopQuotes: shopQuotes.map(quote => ({ shopId: quote.shopId, ...comparePrice(quote.rawPrice) })) } : {}) }];
     });
     const compared = tokyoComparableOrigins(origins, settings.tokyo_outlier_guard);
     if (!compared.length) {

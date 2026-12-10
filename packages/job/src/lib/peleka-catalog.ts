@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { PreparedCardRow } from '@haraka/shared';
 import { fetchWithRetry } from './fetch-with-retry.js';
+import { TOKYO_BLUE_ROCKET_STORES } from './blue-rocket-quantity.js';
 
 export type PelekaCatalogProduct = {
   sourceId: string;
@@ -18,13 +19,16 @@ export type PelekaCatalogProduct = {
 
 const TOKYO_PRICE_SOURCES = ['kecak', 'blue_rocket', 'extoreca', 'toreca_bank', 'avirile', 'shinsoku'] as const;
 type TokyoPriceSource = typeof TOKYO_PRICE_SOURCES[number];
-export type TokyoPelekaPricingSource = {
-  source: TokyoPriceSource;
+type TokyoPelekaQuote = {
   rawPrice: number;
   baselineHighRate: number;
   baselineHighPrice: number;
   baselineLowRate: number;
   baselineLowPrice: number;
+};
+export type TokyoPelekaPricingSource = TokyoPelekaQuote & {
+  source: TokyoPriceSource;
+  shopQuotes?: ({ shopId: number } & TokyoPelekaQuote)[];
 };
 
 export function buildTokyoPelekaCatalog(params: {
@@ -83,6 +87,41 @@ const validBaselinePrice = (value: unknown): value is number => typeof value ===
 const validRate = (value: unknown): value is number => typeof value === 'number'
   && Number.isFinite(value) && value >= 0 && value <= 1;
 
+function pricingQuote(value: Record<string, unknown>, productId: string): TokyoPelekaQuote {
+  if (!validSourcePrice(value.rawPrice) || !validRate(value.highRate) || !validRate(value.lowRate)
+    || !validBaselinePrice(value.highPrice) || !validBaselinePrice(value.lowPrice) || value.lowPrice > value.highPrice) {
+    throw new Error(`価格ソースデータが不正です: product=${productId}`);
+  }
+  return { rawPrice: value.rawPrice, baselineHighRate: value.highRate, baselineHighPrice: value.highPrice,
+    baselineLowRate: value.lowRate, baselineLowPrice: value.lowPrice };
+}
+
+function blueRocketShopQuotes(origin: Record<string, unknown>, productId: string, parent: TokyoPelekaQuote) {
+  const invalid = () => new Error(`ブルーロケット店舗別価格が不正です: product=${productId}`);
+  if (origin.source !== 'blue_rocket' || !Array.isArray(origin.shopQuotes) || !origin.shopQuotes.length
+    || origin.shopQuotes.length > TOKYO_BLUE_ROCKET_STORES.length) throw invalid();
+  const shops = new Set<number>();
+  const quotes = origin.shopQuotes.map((entry: unknown) => {
+    if (!entry || typeof entry !== 'object') throw invalid();
+    const row = entry as Record<string, unknown>;
+    const shopId = row.shopId;
+    if (typeof shopId !== 'number' || !TOKYO_BLUE_ROCKET_STORES.some(store => store.shopId === shopId)
+      || shops.has(shopId)) throw invalid();
+    shops.add(shopId);
+    const quote = pricingQuote(row, productId);
+    if (quote.baselineHighRate !== parent.baselineHighRate || quote.baselineLowRate !== parent.baselineLowRate
+      || quote.rawPrice > parent.rawPrice || quote.baselineHighPrice > parent.baselineHighPrice
+      || quote.baselineLowPrice > parent.baselineLowPrice) throw invalid();
+    if (quote.rawPrice === parent.rawPrice && (quote.baselineHighPrice !== parent.baselineHighPrice
+      || quote.baselineLowPrice !== parent.baselineLowPrice)) throw invalid();
+    return { shopId, ...quote };
+  });
+  quotes.sort((a, b) => a.shopId - b.shopId);
+  const winner = quotes.find(quote => quote.rawPrice === parent.rawPrice);
+  if (!winner || winner.shopId !== origin.shopId) throw invalid();
+  return quotes;
+}
+
 export async function loadTokyoPricingSources(
   supabase: { from: unknown },
   snapshotId: string,
@@ -103,13 +142,12 @@ export async function loadTokyoPricingSources(
         if (!origin || typeof origin !== 'object') throw new Error(`価格ソースデータが不正です: product=${row.id}`);
         const value = origin as Record<string, unknown>;
         if (value.excluded === true) continue;
-        if (!TOKYO_PRICE_SOURCES.includes(value.source as TokyoPriceSource)
-          || !validSourcePrice(value.rawPrice) || !validRate(value.highRate) || !validRate(value.lowRate)
-          || !validBaselinePrice(value.highPrice) || !validBaselinePrice(value.lowPrice)
-          || value.lowPrice > value.highPrice) throw new Error(`価格ソースデータが不正です: product=${row.id}`);
-        sources.push({ source: value.source as TokyoPriceSource, rawPrice: value.rawPrice,
-          baselineHighRate: value.highRate, baselineHighPrice: value.highPrice,
-          baselineLowRate: value.lowRate, baselineLowPrice: value.lowPrice });
+        if (!TOKYO_PRICE_SOURCES.includes(value.source as TokyoPriceSource)) {
+          throw new Error(`価格ソースデータが不正です: product=${row.id}`);
+        }
+        const quote = pricingQuote(value, row.id);
+        sources.push({ source: value.source as TokyoPriceSource, ...quote,
+          ...(value.shopQuotes === undefined ? {} : { shopQuotes: blueRocketShopQuotes(value, row.id, quote) }) });
       }
       sources.sort((a, b) => TOKYO_PRICE_SOURCES.indexOf(a.source) - TOKYO_PRICE_SOURCES.indexOf(b.source));
       if (sources.length && new Set(sources.map(source => source.source)).size === sources.length) pricing.set(row.id, sources);
