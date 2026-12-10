@@ -1,0 +1,85 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import JSZip from 'jszip';
+
+process.env.STORE_NAME = 'manman-akihabara';
+process.env.SUPABASE_URL = 'https://haraka-test.invalid';
+process.env.SUPABASE_SERVICE_ROLE_KEY = 'test-key';
+
+const editionId = '00000000-0000-4000-8000-000000000001';
+const runId = '00000000-0000-4000-8000-000000000002';
+const cardId = '00000000-0000-4000-8000-000000000003';
+const publicManifest = {
+  editionId, runId, date: '2026-12-10', sourceDate: '2026-12-09',
+  pages: [{ file: '01-ピカチュウ.png', ids: [cardId] }],
+};
+const edition = {
+  run_id: runId, business_date: publicManifest.date, manifest: { ...publicManifest, storePageVersions: { source: 'store/page.png' } },
+  reference_prices: { [cardId]: { name: 'ピカチュウ', number: '1/10', grade: 'PSA10', price: 10000, reference: 9000, offers: [{ outlet: 'shop' }] } },
+};
+
+test('日付とRunが一致し、掲載中のすべての店頭画像が同じ版のときだけ公開する', async t => {
+  const { storePickupRoutes } = await import('../routes/store-pickups.js');
+  const route = '/gallery/store-pickups?date=2026-12-10&runId=' + runId;
+  let source = { id: 'source', status: 'generated', image_key: 'store/page.png' };
+  let extra = false;
+  t.mock.method(globalThis, 'fetch', async (input: Parameters<typeof fetch>[0]) => {
+    const url = new URL(new Request(input).url);
+    if (url.pathname.endsWith('/tokyo_store_pickup_edition')) {
+      assert.equal(url.searchParams.get('run_id'), 'eq.' + runId);
+      assert.equal(url.searchParams.get('business_date'), 'eq.2026-12-10');
+      return Response.json([edition]);
+    }
+    assert(url.pathname.endsWith('/generated_page'));
+    assert.equal(url.searchParams.get('run_id'), 'eq.' + runId);
+    assert.equal(url.searchParams.get('kind'), 'eq.store');
+    return Response.json(extra ? [source, { ...source, id: 'other' }] : [source]);
+  });
+  const response = await storePickupRoutes.request(route);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await response.json(), publicManifest);
+  source.status = 'pending';
+  assert.equal(await (await storePickupRoutes.request(route)).json(), null);
+  source = { ...source, image_key: 'store/updated.png', status: 'generated' };
+  assert.equal(await (await storePickupRoutes.request(route)).json(), null);
+  source.image_key = 'store/page.png';
+  extra = true;
+  assert.equal(await (await storePickupRoutes.request(route)).json(), null);
+});
+
+test('詳細とPNG・ZIPには公開版の掲載商品・価格・画像だけを返す', async t => {
+  const { storePickupRoutes } = await import('../routes/store-pickups.js');
+  const root = '/gallery/store-pickups/' + editionId + '/';
+  const imagePath = '/storage/v1/object/public/haraka-images/stores/manman-akihabara/store-pickups/' + editionId + '/0.png';
+  const png = Buffer.from([137, 80, 78, 71]);
+  t.mock.method(globalThis, 'fetch', async (input: Parameters<typeof fetch>[0]) => {
+    const url = new URL(new Request(input).url);
+    if (url.pathname.endsWith('/tokyo_store_pickup_edition')) {
+      assert.equal(url.searchParams.get('id'), 'eq.' + editionId);
+      return Response.json([edition]);
+    }
+    if (url.pathname.endsWith('/prepared_card')) {
+      assert.equal(url.searchParams.get('run_id'), 'eq.' + runId);
+      assert.equal(url.searchParams.get('id'), 'in.(' + cardId + ')');
+      return Response.json([{ id: cardId, image_url: null, alt_image_url: 'https://example.org/card.png', tag: 'ピカチュウ' }]);
+    }
+    assert.equal(url.pathname, imagePath);
+    return new Response(png);
+  });
+  assert.deepEqual(await (await storePickupRoutes.request(root + 'pages/0/cards')).json(), { cards: [
+    { cardId, name: 'ピカチュウ', number: '1/10', grade: 'PSA10', price: 10000, reference: 9000, imageUrl: 'https://example.org/card.png', tag: 'ピカチュウ' },
+  ] });
+  assert.equal((await storePickupRoutes.request(root + 'pages/1/cards')).status, 404);
+  assert.equal((await storePickupRoutes.request(root + 'unlisted.mp4')).status, 404);
+  const filename = publicManifest.pages[0].file;
+  const direct = await storePickupRoutes.request(root + encodeURIComponent(filename) + '?download=1');
+  const redirect = new URL(direct.headers.get('location')!);
+  assert.equal(redirect.pathname, imagePath);
+  assert.equal(redirect.searchParams.get('download'), filename);
+  const response = await storePickupRoutes.request(root + 'pickup.zip');
+  assert.equal(response.headers.get('content-type'), 'application/zip');
+  const archive = await JSZip.loadAsync(await response.arrayBuffer());
+  assert.deepEqual(Object.keys(archive.files), [filename]);
+  assert.deepEqual(await archive.file(filename)!.async('nodebuffer'), png);
+});

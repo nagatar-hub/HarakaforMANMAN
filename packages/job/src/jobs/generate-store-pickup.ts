@@ -1,0 +1,169 @@
+import { randomUUID } from 'node:crypto';
+import { mkdir, rename, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { FRANCHISES, formatPickupCopy, type Database, type OrderListItemRow, type PreparedCardRow, type TokyoBuybackProductRow } from '@haraka/shared';
+import { HARAKA_IMAGES_BUCKET } from '../lib/asset-storage.js';
+import { getJstDateParts } from '../lib/generation-date.js';
+import { highestReference, pickupCategory, planStorePickup, referenceNote, type PickupOffer } from '../lib/store-market-pickup.js';
+import { fetchStorePickupQuotes, indexStoreQuotes } from '../lib/store-pickup-quotes.js';
+import { createPickupRenderer } from '../lib/store-pickup-renderer.js';
+import { createSupabaseClientFromSecrets } from '../lib/supabase.js';
+import { readPublishedTokyoStorePrices } from '../lib/tokyo-store-rendered.js';
+import { STORE_NAME } from '../lib/store.js';
+
+const STORE = 'manman-akihabara';
+type Db = SupabaseClient<Database>;
+type OrderItem = Pick<OrderListItemRow, 'id' | 'franchise' | 'excel_product_id' | 'expansion' | 'match_status'>;
+type Product = Pick<TokyoBuybackProductRow, 'id' | 'franchise' | 'product_type' | 'origins'>;
+type Publication = ReturnType<typeof readPublishedTokyoStorePrices>;
+
+function jstDay(date: Date) {
+  const {year, month, day} = getJstDateParts(date);
+  return [year, month, day].join('-');
+}
+
+function kecakIds(product: Product): string[] {
+  if (!Array.isArray(product.origins)) return [];
+  return [...new Set<string>(product.origins.flatMap(origin => origin?.source === 'kecak' && typeof origin.id === 'string' ? [origin.id] : []))];
+}
+
+async function readCandidates(db: Db, runId: string, snapshotId: string, importId: string, publication: Publication) {
+  const cards: PreparedCardRow[] = [];
+  const ids = [...publication.prices.keys()];
+  for (let offset = 0; offset < ids.length; offset += 75) {
+    const result = await db.from('prepared_card').select('*').eq('run_id', runId).in('id', ids.slice(offset, offset + 75)).throwOnError();
+    cards.push(...result.data);
+  }
+  const productIds = [...new Set(cards.flatMap(c => c.source_shinsoku_id ? [c.source_shinsoku_id] : []))];
+  const products: Product[] = [];
+  for (let offset = 0; offset < productIds.length; offset += 75) {
+    const result = await db.from('tokyo_buyback_product').select('id,franchise,product_type,origins')
+      .eq('snapshot_id', snapshotId).in('id', productIds.slice(offset, offset + 75)).throwOnError();
+    products.push(...result.data);
+  }
+  const orderIds = [...new Set(products.flatMap(kecakIds))];
+  const rows: OrderItem[] = [];
+  for (let offset = 0; offset < orderIds.length; offset += 75) {
+    const result = await db.from('order_list_item').select('id,franchise,excel_product_id,expansion,match_status')
+      .eq('import_id', importId).in('excel_product_id', orderIds.slice(offset, offset + 75)).throwOnError();
+    rows.push(...result.data);
+  }
+  return matchPickupOrderRows(cards, products, rows);
+}
+
+export function matchPickupOrderRows(cards: PreparedCardRow[], products: Product[], rows: OrderItem[]) {
+  const bySourceId = new Map(products.map(p => [p.id, p]));
+  const orderRows = new Map<string, OrderItem[]>();
+  for (const row of rows) {
+    if (row.match_status === 'invalid' || row.match_status === 'excluded') continue;
+    const key = JSON.stringify([row.franchise, row.excel_product_id]);
+    orderRows.set(key, [...(orderRows.get(key) ?? []), row]);
+  }
+  return cards.flatMap(card => {
+    const product = card.source_shinsoku_id ? bySourceId.get(card.source_shinsoku_id) : undefined;
+    if (!product || product.franchise !== card.franchise || !FRANCHISES.includes(product.franchise) ||
+      (product.product_type === 'psa' ? card.grade !== 'PSA10' : card.grade !== 'BOX' && card.grade !== '未開封BOX')) return [];
+    const keys = kecakIds(product);
+    if (keys.length !== 1) return [];
+    const matches = orderRows.get(JSON.stringify([product.franchise, keys[0]]));
+    if (matches?.length !== 1 || (card.order_list_item_id && card.order_list_item_id !== matches[0].id)) return [];
+    return [{ card, product, row: matches[0] }];
+  });
+}
+
+export function selectPickupOffers(listed: ReturnType<typeof matchPickupOrderRows>, publication: Publication,
+  lookup: ReturnType<typeof indexStoreQuotes>, checkedAt: string) {
+  const matched: PickupOffer[] = [];
+  const referencePrices: Record<string, unknown> = {};
+  for (const { card, product, row } of listed) {
+    const saved = publication.prices.get(card.id)!;
+    const candidate = { ...card, excel_product_id: row.excel_product_id, origins: product.origins };
+    const offers = lookup(candidate);
+    const reference = highestReference(offers);
+    const category = pickupCategory(card, saved.category, row.expansion);
+    referencePrices[card.id] = { franchise: product.franchise, category, checkedAt, orderListItemId: row.id,
+      name: card.card_name, number: card.list_no, grade: card.grade, price: saved.high, reference, offers };
+    if (reference == null || reference <= 0 || saved.high <= reference) continue;
+    matched.push({ card: { ...card, price_high: saved.high, price_low: saved.low }, franchise: product.franchise,
+      price: saved.high, reference, category, boxPriceLowEnabled: saved.boxPriceLowEnabled });
+  }
+  return { matched, referencePrices };
+}
+
+async function discardUnpublishedImages(db: Db, editionId: string, paths: string[]) {
+  if (!paths.length) return;
+  try {
+    const { data } = await db.from('tokyo_store_pickup_edition').select('id').eq('id', editionId).maybeSingle().throwOnError();
+    if (!data) {
+      const { error } = await db.storage.from(HARAKA_IMAGES_BUCKET).remove(paths);
+      if (error) throw error;
+    }
+  } catch (error) {
+    console.warn('[store-pickup] 未公開画像の削除を保留:', editionId, error);
+  }
+}
+
+export async function generateStorePickup(runId: string | undefined, options: {
+  db?: Db; localOutput?: string; cardImages?: ReadonlyMap<string, Buffer>; rarityIcons?: Map<string, Buffer>;
+} = {}) {
+  if (STORE_NAME !== STORE || !runId) throw new Error('東京満満のRunを指定してください');
+  const db = options.db ?? await createSupabaseClientFromSecrets();
+  const { data: run } = await db.from('run').select('id,started_at,tokyo_snapshot_id,order_list_import_id')
+    .eq('id', runId).eq('store', STORE).eq('status', 'completed').not('generate_done_at', 'is', null).single().throwOnError();
+  if (!run?.tokyo_snapshot_id || !run.order_list_import_id) throw new Error('完了Runの東京価格・注文情報がありません');
+  const date = jstDay(new Date(run.started_at));
+  if (!options.localOutput && date !== jstDay(new Date())) return;
+  const { data: snapshot } = await db.from('tokyo_buyback_snapshot').select('id,order_list_import_id')
+    .eq('id', run.tokyo_snapshot_id).eq('store', STORE).eq('order_list_import_id', run.order_list_import_id).single().throwOnError();
+  if (!snapshot) throw new Error('東京価格と注文リストの対応が確認できません');
+  await db.from('order_list_import').select('id').eq('id', run.order_list_import_id).eq('store', STORE).single().throwOnError();
+  const readPages = async () => (await db.from('generated_page').select('id,status,page_label,image_key,tokyo_store_rendered')
+    .eq('run_id', runId).eq('kind', 'store').order('id').throwOnError()).data;
+  const before = await readPages();
+  const publication = readPublishedTokyoStorePrices(before);
+  const listed = await readCandidates(db, runId, snapshot.id, run.order_list_import_id, publication);
+  const { quotes, checkedAt } = listed.length ? await fetchStorePickupQuotes() : { quotes: [], checkedAt: new Date().toISOString() };
+  if (!options.localOutput && jstDay(new Date(checkedAt)) !== date) throw new Error('価格取得中に日付が変わりました');
+  const { matched, referencePrices } = selectPickupOffers(listed, publication, indexStoreQuotes(quotes, checkedAt), checkedAt);
+  const editionId = randomUUID();
+  const staged: string[] = [];
+  const note = referenceNote(checkedAt, publication.sourceDate);
+  const destination = options.localOutput ? join(options.localOutput, date) : undefined;
+  if (destination) await mkdir(destination, { recursive: true });
+  try {
+    const pages = [];
+    if (matched.length) {
+      const renderer = await createPickupRenderer(db, options.cardImages, options.rarityIcons);
+      for (const [index, plan] of planStorePickup(matched, renderer.layouts).entries()) {
+        const { image, page } = await renderer.render(plan, index, publication.sourceDate, checkedAt);
+        if (destination) await writeFile(join(destination, page.file), image);
+        else {
+          const path = `stores/${STORE}/store-pickups/${editionId}/${index}.png`;
+          staged.push(path);
+          const { error } = await db.storage.from(HARAKA_IMAGES_BUCKET).upload(path, image, { contentType: 'image/png' });
+          if (error) throw error;
+        }
+        pages.push(page);
+      }
+    }
+    if (JSON.stringify(await readPages()) !== JSON.stringify(before)) throw new Error('照合中に店頭表が更新されました');
+    const manifest = { editionId, runId, orderListImportId: run.order_list_import_id, startedAt: run.started_at,
+      date, sourceDate: publication.sourceDate, checkedAt, note, storePageVersions: publication.storePageVersions, pages };
+    if (destination) {
+      await writeFile(join(destination, '一覧コピー.txt'), formatPickupCopy(pages.map(page => ({ ...page, note }))));
+      const temporary = join(destination, editionId + '.json');
+      await writeFile(temporary, JSON.stringify(manifest, null, 2));
+      await rename(temporary, join(destination, 'manifest.json'));
+    } else {
+      if (date !== jstDay(new Date())) throw new Error('画像生成中に日付が変わりました');
+      await db.from('tokyo_store_pickup_edition').insert({ id: editionId, run_id: runId,
+        business_date: date, checked_at: checkedAt, manifest, reference_prices: referencePrices }).throwOnError();
+    }
+    console.log('[store-pickup] 注文リスト掲載 ' + listed.length + '件 / ピックアップ ' + matched.length + '件・' + pages.length + '枚');
+    return manifest;
+  } catch (error) {
+    await discardUnpublishedImages(db, editionId, staged);
+    throw error;
+  }
+}

@@ -21,6 +21,8 @@ import { CSS } from '@dnd-kit/utilities';
 import { formatGalleryCardList } from '@/lib/gallery-card-list';
 import { refreshTokyoPostalPages } from '@/lib/postal-refresh';
 import { GalleryCardPricing } from '@/components/gallery-card-pricing';
+import { formatPickupCopy } from '@haraka/shared';
+import type { GalleryImage } from '@/lib/gallery-store-pickups';
 import type { ComponentProps } from 'react';
 
 type CardDetail = {
@@ -35,8 +37,14 @@ type CardDetail = {
   tag: string | null;
   price_high: number | null;
   price_low: number | null;
+  reference_price?: number;
   image_status: string | null;
   pricing?: ComponentProps<typeof GalleryCardPricing>['pricing'];
+};
+
+type PickupCard = {
+  cardId: string; name: string; grade: string; number: string; price: number;
+  reference: number; imageUrl: string | null; tag: string | null;
 };
 
 type PageDetail = {
@@ -612,7 +620,7 @@ function SortableRow({
         {formatPrice(card.price_high)}
       </td>
       <td className="py-2 pr-2 text-right text-text-primary cursor-pointer" onClick={onClick}>
-        {formatPrice(card.price_low)}
+        {formatPrice(card.reference_price ?? card.price_low)}
       </td>
       <td className="py-2 cursor-pointer" onClick={onClick}>
         <ImageStatusBadge card={card} />
@@ -700,6 +708,7 @@ function SortableCard({
             <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-warm-100 text-text-secondary">{card.tag}</span>
           )}
           <span className="text-xs text-text-primary">{formatPrice(card.price_high)}</span>
+          {card.reference_price !== undefined && <span className="text-xs text-text-secondary">参考 {formatPrice(card.reference_price)}</span>}
           <ImageStatusBadge card={card} />
         </div>
         <GalleryCardPricing pricing={card.pricing} />
@@ -720,10 +729,12 @@ function SortableCard({
 /* ─── Page Detail Modal ─── */
 export function PageDetailModal({
   pageId,
+  pickupPage,
   onClose,
   onRegenerated,
 }: {
   pageId: string;
+  pickupPage?: GalleryImage;
   onClose: () => void;
   onRegenerated?: () => void;
 }) {
@@ -736,6 +747,9 @@ export function PageDetailModal({
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [showAddCard, setShowAddCard] = useState(false);
   const [busy, setBusy] = useState(false);
+  const pickup = pickupPage?.pickup;
+  const readOnly = !!pickup || page?.peleka_snapshot != null;
+  const cardCount = pickupPage?.card_ids.length ?? cards.length;
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
@@ -748,8 +762,27 @@ export function PageDetailModal({
   }, []);
 
   useEffect(() => {
-    loadPageDetail();
-  }, [pageId]);
+    if (!pickupPage || !pickup) {
+      loadPageDetail();
+      return;
+    }
+    const controller = new AbortController();
+    setPage({ ...pickupPage, image_key: null, status: 'generated' });
+    fetch(`${pickup.editionUrl}/pages/${pickupPage.page_index}/cards`, { signal: controller.signal })
+      .then(async res => {
+        if (!res.ok) throw Error();
+        const { cards }: { cards: PickupCard[] } = await res.json();
+        if (cards.length !== pickupPage.card_ids.length || cards.some((card, i) => card.cardId !== pickupPage.card_ids[i])) throw Error();
+        if (!controller.signal.aborted) setCards(cards.map(card => ({
+          id: card.cardId, franchise: pickupPage.franchise, card_name: card.name, grade: card.grade,
+          list_no: card.number, tag: card.tag, price_high: card.price, price_low: null, reference_price: card.reference,
+          image_url: card.imageUrl, alt_image_url: null, rarity: null, image_status: null,
+        })));
+      })
+      .catch(() => { if (!controller.signal.aborted) setMessage({ type: 'error', text: '掲載商品の詳細を取得できませんでした' }); })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    return () => controller.abort();
+  }, [pageId, pickupPage, pickup]);
 
   async function loadPageDetail() {
     setLoading(true);
@@ -791,7 +824,7 @@ export function PageDetailModal({
   }
 
   async function handleDragEnd(event: DragEndEvent) {
-    if (page?.peleka_snapshot != null) return;
+    if (readOnly) return;
     const { active, over } = event;
     if (!over || active.id === over.id || busy) return;
 
@@ -891,8 +924,8 @@ export function PageDetailModal({
 
   async function handleCopyCardList() {
     try {
-      await navigator.clipboard.writeText(formatGalleryCardList(cards));
-      setMessage({ type: 'success', text: `${cards.length}件をコピーしました` });
+      await navigator.clipboard.writeText(pickup ? formatPickupCopy([pickup]) : formatGalleryCardList(cards));
+      setMessage({ type: 'success', text: `${cardCount}件をコピーしました` });
       setTimeout(() => setMessage(null), 3000);
     } catch {
       setMessage({ type: 'error', text: 'コピーに失敗しました' });
@@ -923,7 +956,7 @@ export function PageDetailModal({
     setBusy(false);
   }
 
-  const editingCard = page?.peleka_snapshot == null && editingCardId ? cards.find(c => c.id === editingCardId) : null;
+  const editingCard = !readOnly && editingCardId ? cards.find(c => c.id === editingCardId) : null;
   // 東京の店舗別比較表は列が多いので、横スクロールなしで収まるよう広げる。他店舗の見た目は変えない。
   const wide = cards.some(card => card.pricing?.comparison);
 
@@ -941,18 +974,18 @@ export function PageDetailModal({
                 {page?.page_label || `page-${page?.page_index}`}
               </h2>
               <p className="text-xs sm:text-sm text-text-secondary mt-0.5">
-                {page?.franchise}{page?.peleka_snapshot != null ? ' · 郵送買取' : ''} · {cards.length}枚
+                {page?.franchise}{page?.peleka_snapshot != null ? ' · 郵送買取' : ''} · {cardCount}枚
               </p>
             </div>
             <div className="flex flex-wrap items-center justify-end gap-2 sm:gap-3 ml-auto">
               <button
                 onClick={handleCopyCardList}
-                disabled={loading || cards.length === 0}
+                disabled={loading || cardCount === 0}
                 className="px-3 sm:px-4 py-1.5 sm:py-2 rounded-full text-xs sm:text-sm font-semibold border border-border-card text-text-primary hover:bg-warm-100 disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 一覧コピー
               </button>
-              {page?.peleka_snapshot == null && <button
+              {!readOnly && <button
                 onClick={handleRegenerate}
                 disabled={regenerating || refreshingPostal}
                 className={`px-3 sm:px-4 py-1.5 sm:py-2 rounded-full text-xs sm:text-sm font-semibold transition-all duration-100 ${
@@ -1021,7 +1054,7 @@ export function PageDetailModal({
                 {page?.image_url && (
                   <div className={`hidden sm:block flex-shrink-0 ${wide ? 'w-72 xl:w-[26rem]' : 'w-64'}`}>
                     <img
-                      src={`${page.image_url}?t=${Date.now()}`}
+                      src={pickup ? page.image_url : `${page.image_url}?t=${Date.now()}`}
                       alt={page.page_label || ''}
                       className="w-full rounded-xl border border-border-card"
                     />
@@ -1030,7 +1063,7 @@ export function PageDetailModal({
 
                 {/* Card list */}
                 <div className="flex-1 min-w-0">
-                  <p className="text-xs text-text-secondary mb-2">{page?.peleka_snapshot != null ? '閲覧専用 · 価格はPelekaの設定から反映されます' : 'タップして編集 · ⠿で並べ替え'}</p>
+                  <p className="text-xs text-text-secondary mb-2">{pickup ? pickup.note : page?.peleka_snapshot != null ? '閲覧専用 · 価格はPelekaの設定から反映されます' : 'タップして編集 · ⠿で並べ替え'}</p>
 
                   <DndContext
                     sensors={sensors}
@@ -1047,10 +1080,10 @@ export function PageDetailModal({
                             <th className="pb-2 pr-2">画像</th>
                             <th className="pb-2 pr-2">カード名</th>
                             <th className="pb-2 pr-2">タグ</th>
-                            <th className="pb-2 pr-2 text-right">価格(高)</th>
-                            <th className="pb-2 pr-2 text-right">価格(低)</th>
+                            <th className="pb-2 pr-2 text-right">{pickup ? '店頭買取価格' : '価格(高)'}</th>
+                            <th className="pb-2 pr-2 text-right">{pickup ? '参考価格' : '価格(低)'}</th>
                             <th className="pb-2 whitespace-nowrap">状態</th>
-                            <th className="pb-2 w-8 text-center">削除</th>
+                            <th className="pb-2 w-8 text-center">{!pickup && '削除'}</th>
                           </tr>
                         </thead>
                         <SortableContext
@@ -1063,9 +1096,9 @@ export function PageDetailModal({
                                 key={card.id}
                                 card={card}
                                 idx={idx}
-                                onClick={() => { if (page?.peleka_snapshot == null) setEditingCardId(card.id); }}
+                                onClick={() => { if (!readOnly) setEditingCardId(card.id); }}
                                 onDelete={() => handleDeleteCard(card.id)}
-                                readOnly={page?.peleka_snapshot != null}
+                                readOnly={readOnly}
                               />
                             ))}
                           </tbody>
@@ -1084,9 +1117,9 @@ export function PageDetailModal({
                             key={card.id}
                             card={card}
                             idx={idx}
-                            onClick={() => { if (page?.peleka_snapshot == null) setEditingCardId(card.id); }}
+                            onClick={() => { if (!readOnly) setEditingCardId(card.id); }}
                             onDelete={() => handleDeleteCard(card.id)}
-                            readOnly={page?.peleka_snapshot != null}
+                            readOnly={readOnly}
                           />
                         ))}
                       </SortableContext>
@@ -1094,7 +1127,7 @@ export function PageDetailModal({
                   </DndContext>
 
                   {/* カード追加ボタン */}
-                  {page?.peleka_snapshot == null && cards.length < 40 && (
+                  {!readOnly && cards.length < 40 && (
                     <button
                       onClick={() => setShowAddCard(true)}
                       disabled={busy}

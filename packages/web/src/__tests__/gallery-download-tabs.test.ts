@@ -16,9 +16,9 @@ test('店頭・郵送タブの表示と一括・選択DLが混ざらず、切替
   let effect: (() => void) | undefined;
   const fetchFiles = jest.fn(async (list: downloads.DownloadableImage[]) => list as unknown as File[]);
   const zip = jest.fn(async () => {});
-  const source = readFileSync(resolve(__dirname, '../app/gallery/[date]/page.tsx'), 'utf8');
+  const source = readFileSync(resolve(__dirname, '../app/gallery/[date]/gallery-date-client.tsx'), 'utf8');
   const compiled = transpileModule(source, { compilerOptions: { target: ScriptTarget.ES2017, module: ModuleKind.CommonJS, jsx: JsxEmit.ReactJSX } }).outputText;
-  const module = { exports: {} as { default: () => any } };
+  const module = { exports: {} as { default: (props: { date: string; enableStorePickups: boolean }) => any } };
   const load = (name: string): any => {
     if (name === 'react') return {
       useState: (initial: any) => {
@@ -28,7 +28,7 @@ test('店頭・郵送タブの表示と一括・選択DLが混ざらず、切替
       },
       useEffect: (callback: () => void) => { effect = callback; },
     };
-    if (name === 'next/navigation') return { useParams: () => ({ date: '2026-10-06' }) };
+    if (name === '@/lib/gallery-store-pickups') return require('../lib/gallery-store-pickups');
     if (name === '@/lib/download-images') return { ...downloads, fetchImagesAsFiles: fetchFiles, downloadFilesAsZip: zip, isShareSupported: () => false };
     if (name === 'next/link' || name === 'next/image') return { __esModule: true, default: name };
     if (name === '@/components/franchise-tabs') return { FranchiseTabs: 'FranchiseTabs' };
@@ -37,7 +37,7 @@ test('店頭・郵送タブの表示と一括・選択DLが混ざらず、切替
   };
   new Function('require', 'module', 'exports', 'fetch', compiled)(load, module, module.exports,
     async () => ({ ok: true, json: async () => images }));
-  const render = () => { cursor = 0; return module.exports.default(); };
+  const render = () => { cursor = 0; return module.exports.default({ date: '2026-10-06', enableStorePickups: false }); };
   const nodes = (node: any): any[] => !node || typeof node !== 'object' ? []
     : Array.isArray(node) ? node.flatMap(nodes) : [node, ...nodes(node.props?.children)];
   const text = (node: any): string => node == null || typeof node === 'boolean' ? ''

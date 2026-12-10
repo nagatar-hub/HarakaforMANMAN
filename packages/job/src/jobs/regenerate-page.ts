@@ -12,6 +12,8 @@ import { getAccessToken, getBuybackSheetAccessToken } from '../lib/auth.js';
 import { isBuybackSheetPublishDisabled, publishManmanBuybackSheet } from '../lib/buyback-sheet.js';
 import { COLOR, sendDiscordNotification } from '../lib/discord.js';
 import { composePage } from '../lib/image-composer.js';
+import { recordTokyoStorePrices } from '../lib/tokyo-store-rendered.js';
+import { generateStorePickup } from './generate-store-pickup.js';
 import { downloadDriveFile, downloadImagesWithConcurrency } from '../lib/google-drive.js';
 import { downloadTemplateAsset } from '../lib/asset-storage.js';
 import { makeBoxLayout } from '../lib/box-layout.js';
@@ -495,6 +497,8 @@ async function _runRegeneratePage(
     status: tokyoSnapshot && !isPostal ? 'pending' : 'generated',
     image_key: storageKey,
     image_url: publicUrl.publicUrl,
+    ...(tokyoSnapshot && !isPostal ? { tokyo_store_rendered: recordTokyoStorePrices(orderedCardsWithCurrentPrices,
+      displayDate, isBOX, boxPriceLowEnabled, layout.rows.length * (layoutTemplate?.grid_cols ?? profile.grid_cols)) } : {}),
     ...(isPostal ? { peleka_snapshot: pageTokyoPelekaSnapshot(postalSnapshot!, postalSnapshot!.products) } : {}),
     error_message: null,
   }).eq('id', pageId);
@@ -541,5 +545,14 @@ async function _runRegeneratePage(
     });
   }
 
+  if (tokyoSnapshot && !isPostal) {
+    try {
+      await generateStorePickup(page.run_id, { db: supabase, cardImages: cardImageBuffers, rarityIcons: rarityIconBuffers });
+    } catch (error) {
+      console.error('[regenerate-page] 店頭ピックアップ更新失敗:', error);
+      await sendDiscordNotification({ title: '🟡 店頭ピックアップ更新失敗', description: String(error),
+        color: COLOR.WARNING, fields: [{ name: 'Run', value: page.run_id }] });
+    }
+  }
   console.log(`[regenerate-page] 完了: ${storageKey}`);
 }
