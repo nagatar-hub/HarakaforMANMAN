@@ -131,6 +131,41 @@ test('fails closed when a non-excluded saved pricing origin is malformed', async
     .rejects.toThrow('価格ソースデータが不正です');
 });
 
+const bluePrice = { rawPrice: 30000, highRate: 0.1, highPrice: 27000, lowRate: 0.1, lowPrice: 27000 };
+const savedBlue = { source: 'blue_rocket', shopId: 11, ...bluePrice };
+const shop11 = { shopId: 11, ...bluePrice };
+const shop73 = { shopId: 73, ...bluePrice };
+
+async function readBlue(origin: Record<string, unknown>) {
+  const db = { from: () => ({ select: () => ({ eq: () => ({ in: async () => ({
+    data: [{ id: 'one', origins: [origin] }], error: null,
+  }) }) }) }) };
+  return (await loadTokyoPricingSources(db, 'snapshot', ['one'])).get('one');
+}
+
+test('older snapshots keep the original aggregate without claiming missing branch prices', async () => {
+  expect(await readBlue(savedBlue)).toEqual([{ source: 'blue_rocket', rawPrice: 30000,
+    baselineHighRate: 0.1, baselineHighPrice: 27000, baselineLowRate: 0.1, baselineLowPrice: 27000 }]);
+});
+
+test('an outlier-excluded Blue Rocket source cannot reenter through a branch', async () => {
+  expect(await readBlue({ ...savedBlue, excluded: true, shopQuotes: [shop11, shop73] })).toBeUndefined();
+});
+
+test.each([
+  { shopQuotes: [] },
+  { shopQuotes: [shop11, shop11] },
+  { shopQuotes: [{ ...shop11, shopId: 51 }] },
+  { shopQuotes: [shop73] },
+  { shopQuotes: [{ ...shop11, rawPrice: 32000 }] },
+  { shopQuotes: [{ ...shop11, rawPrice: 29000 }] },
+  { shopQuotes: [{ ...shop11, highPrice: 28000 }] },
+  { shopQuotes: [{ ...shop11, lowRate: 0.2 }] },
+  { source: 'kecak', shopQuotes: [shop11] },
+])('rejects invalid saved branch prices: %j', async patch => {
+  await expect(readBlue({ ...savedBlue, ...patch })).rejects.toThrow('ブルーロケット店舗別価格が不正');
+});
+
 test('publishes a KECAK-only Dragon PSA from the allocated current snapshot', async () => {
   const sourceId = 'TOKYO_gogeta';
   const imageUrl = 'https://fexadnveyuqduiujewrc.supabase.co/storage/v1/object/public/cards/e13bf30e-c07d-46f9-9b84-580a9ef17046.png';

@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { fetchShinsokuPostalProducts, postalProductIdentity } from '@haraka/shared';
 import { buildTokyoBuybackSnapshot } from '../jobs/tokyo-buyback-sync';
+import { buildCurrentTokyoPelekaCatalog } from '../lib/peleka-catalog';
 import { fetchBlueRocketPsaPrices } from '../lib/blue-rocket';
 import { fetchExtorecaBoxSheet, fetchExtorecaPsaSheet } from '../lib/extoreca-sheet';
 import { fetchCheckerShops } from '../lib/kaitori-checker-shops';
@@ -127,6 +128,28 @@ test('the snapshot path requests checker shops 11/73 and exactly the two officia
   });
 });
 
+test('publishes both eligible branches to Peleka while keeping the Haraka store price', async () => {
+  const result = await buildTokyoBuybackSnapshot(database(), now);
+  const product = result.products.find(row => row.product_type === 'psa')!;
+  const savedCard = { id: 'card', source_shinsoku_id: product.id, image_url: 'https://example.test/card.png',
+    card_name: product.name, list_no: product.model_number, franchise: product.franchise, grade: 'PSA10',
+    price_high: product.price_high, price_low: product.price_low };
+  const db = {
+    rpc: async () => ({ data: { runId: 'run', snapshotId: result.snapshot.id, businessDate: '2026-09-09',
+      generatedAt: now.toISOString(), revision: 1, cards: [savedCard] } }),
+    from: () => ({ select: () => ({ eq: () => ({ in: async () => ({ data: [product] }) }) }) }),
+  };
+  const payload = await buildCurrentTokyoPelekaCatalog(db, 'run');
+  expect(payload.products[0].priceHigh).toBe(product.price_high);
+  expect(payload.products[0].pricingSources.find(origin => origin.source === 'blue_rocket')).toEqual({
+    source: 'blue_rocket', rawPrice: 125000, baselineHighRate: .1, baselineHighPrice: 110000,
+    baselineLowRate: .1, baselineLowPrice: 110000, shopQuotes: [
+      { shopId: 11, rawPrice: 125000, baselineHighRate: .1, baselineHighPrice: 110000, baselineLowRate: .1, baselineLowPrice: 110000 },
+      { shopId: 73, rawPrice: 120000, baselineHighRate: .1, baselineHighPrice: 100000, baselineLowRate: .1, baselineLowPrice: 100000 },
+    ],
+  });
+});
+
 test.each(SHOPS.flatMap(shopId => [1, 2].map(conditionId => [shopId, conditionId])))('branch %i condition %i reaches comparison with actual provenance', async (shopId, conditionId) => {
   const checker = checkerFixture();
   Object.assign(checker.offers.find(offer => offer.shop_id === shopId && offer.condition_id === conditionId)!, { buy_price: 150000 });
@@ -148,7 +171,8 @@ test.each([1, 2])('condition %i ignores unreferenced high prices and resolves an
   const products = result.products.filter(product => product.product_type === (conditionId === 1 ? 'psa' : 'box'));
   expect(products).toHaveLength(1);
   expect(products[0].origins.filter(origin => origin.source === 'blue_rocket'))
-    .toMatchObject([{ shopId: 11, shopName: SHOP_NAME, rawPrice: 140000 }]);
+    .toMatchObject([{ shopId: 11, shopName: SHOP_NAME, rawPrice: 140000,
+      shopQuotes: [{ shopId: 11, rawPrice: 140000 }, { shopId: 73, rawPrice: 140000 }] }]);
 });
 
 test('a Suehirocho-only product joins the lineup with exact checker origin and branch name', async () => {
@@ -177,9 +201,11 @@ test('a single-card Suehirocho PSA quote is excluded while its highest BOX quote
   ], report: { shops: [], quantity_unavailable_shop_ids: [] } });
   const result = await buildTokyoBuybackSnapshot(database(), now);
   expect(result.products.find(product => product.product_type === 'psa')!.origins.filter(origin => origin.source === 'blue_rocket'))
-    .toMatchObject([{ shopId: 11, shopName: SHOP_NAME, rawPrice: 150000 }]);
+    .toMatchObject([{ shopId: 11, shopName: SHOP_NAME, rawPrice: 150000,
+      shopQuotes: [{ shopId: 11, rawPrice: 150000 }] }]);
   expect(result.products.find(product => product.product_type === 'box')!.origins.filter(origin => origin.source === 'blue_rocket'))
-    .toMatchObject([{ shopId: 73, shopName: SUEHIROCHO_NAME, rawPrice: 50000 }]);
+    .toMatchObject([{ shopId: 73, shopName: SUEHIROCHO_NAME, rawPrice: 50000,
+      shopQuotes: [{ shopId: 11, rawPrice: 40000 }, { shopId: 73, rawPrice: 50000 }] }]);
 });
 
 test.each([false, true])('one-card Showa-dori quote falls back to Suehirocho unless all referenced quotes are single: %s', async allSingle => {
