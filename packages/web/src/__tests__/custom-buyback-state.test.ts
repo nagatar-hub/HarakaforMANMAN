@@ -1,4 +1,5 @@
 import type { CustomBuybackItemRow } from '@haraka/shared';
+import { formatCustomBuybackList } from '../lib/custom-buyback-list';
 import { catalogSearchParams, customBuybackCsv, isCatalogPriceRangeValid, reorderCustomBuybackItems, safeDownloadName } from '../app/custom-buyback/custom-buyback-state';
 
 function item(id: string, position: number): CustomBuybackItemRow {
@@ -17,6 +18,12 @@ test('reorder requires the exact unique item set and rewrites positions', () => 
   expect(reorderCustomBuybackItems([item('a', 0), item('b', 1)], ['b', 'a']).map((row) => [row.id, row.position]))
     .toEqual([['b', 0], ['a', 1]]);
   expect(() => reorderCustomBuybackItems([item('a', 0), item('b', 1)], ['a', 'a'])).toThrow();
+});
+
+test('list copy uses the editor order and final displayed prices for PSA and BOX rows', () => {
+  const psa = { ...item('a', 0), card_name: 'ピカチュウ', list_no: '001/190', final_price_high: 12500 };
+  const box = { ...item('b', 1), card_name: 'BOX', list_no: null, final_price_high: 9800 };
+  expect(formatCustomBuybackList([box, psa])).toBe('BOX ￥9,800\nピカチュウ(001/190) ￥12,500');
 });
 
 test('CSV includes BOM and safely quotes commas and double quotes', () => {

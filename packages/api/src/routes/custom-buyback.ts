@@ -13,6 +13,7 @@ import type {
   CustomBuybackKind,
   CustomBuybackPageRow,
   CustomBuybackProductType,
+  CustomBuybackRenderLogRow,
   CustomBuybackSheetRow,
   Database,
   LayoutTemplateRow,
@@ -708,6 +709,49 @@ customBuybackRoutes.post('/custom-buyback/sheets', async (c) => {
       .single<CustomBuybackSheetRow>();
     if (error || !data) throw new Error(error?.message ?? '作成結果を取得できません');
     return c.json(data, 201);
+  } catch (error) {
+    return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
+  }
+});
+
+type PublishedPage = Pick<CustomBuybackPageRow, 'id' | 'page_index' | 'image_url' | 'status' | 'rendered_revision' | 'item_ids'>;
+type PublishedItem = Pick<CustomBuybackRenderLogRow, 'item_id' | 'card_name' | 'list_no' | 'final_price_high'>;
+
+export function publishedCustomBuybackList(revision: number, pages: PublishedPage[], log: PublishedItem[]) {
+  if (!pages.length || pages.some((page, index) => (index > 0 && page.page_index <= pages[index - 1].page_index)
+    || page.status !== 'generated' || !page.image_url || page.rendered_revision !== revision || !page.item_ids.length)) return null;
+  const orderedIds = pages.flatMap(page => page.item_ids);
+  const byId = new Map(log.map(row => [row.item_id, row]));
+  if (orderedIds.length !== log.length || new Set(orderedIds).size !== orderedIds.length) return null;
+  const items: Omit<PublishedItem, 'item_id'>[] = [];
+  for (const id of orderedIds) {
+    const row = byId.get(id);
+    if (!row) return null;
+    items.push({ card_name: row.card_name, list_no: row.list_no, final_price_high: row.final_price_high });
+  }
+  return { pages: pages.map(({ id, image_url }) => ({ id, image_url })), items };
+}
+
+customBuybackRoutes.get('/custom-buyback/sheets/:sheetId/published-list', async (c) => {
+  if (STORE_NAME !== 'manman-akihabara') return c.json({ error: 'Not found' }, 404);
+  try {
+    const supabase = createSupabaseClient();
+    const sheet = await ownedSheet(supabase, c.req.param('sheetId'));
+    if (!sheet) return c.json({ error: 'カスタム買取表が見つかりません' }, 404);
+    const revision = sheet.last_rendered_revision;
+    if (revision == null || sheet.status === 'rendering') return c.json({ error: '画像の生成完了後にもう一度お試しください' }, 409);
+    const [pages, log] = await Promise.all([
+      supabase.from('custom_buyback_page').select('id,page_index,image_url,status,rendered_revision,item_ids')
+        .eq('sheet_id', sheet.id).eq('status', 'generated').not('image_url', 'is', null)
+        .order('page_index').returns<PublishedPage[]>(),
+      supabase.from('custom_buyback_render_log').select('item_id,card_name,list_no,final_price_high')
+        .eq('store', STORE_NAME).eq('sheet_id', sheet.id).eq('revision', revision).returns<PublishedItem[]>(),
+    ]);
+    if (pages.error) throw new Error(pages.error.message);
+    if (log.error) throw new Error(log.error.message);
+    const list = publishedCustomBuybackList(revision, pages.data, log.data);
+    if (!list) return c.json({ error: '画像の掲載内容を確認できません。表を開き、画像を再生成してください。' }, 409);
+    return c.json({ sheet_id: sheet.id, ...list });
   } catch (error) {
     return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
   }
