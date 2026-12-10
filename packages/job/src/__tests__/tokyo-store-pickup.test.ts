@@ -1,7 +1,7 @@
 import sharp from 'sharp';
 import type { AssetProfileRow, GeneratedPageRow, LayoutTemplateRow, PreparedCardRow } from '@haraka/shared';
 import { matchPickupOrderRows, selectPickupOffers } from '../jobs/generate-store-pickup';
-import { pickupCategory, planStorePickup } from '../lib/store-market-pickup';
+import { pickupCategory, planStorePickup, type PickupOffer } from '../lib/store-market-pickup';
 import { renderPickupImage } from '../lib/store-pickup-renderer';
 import type { StoreQuote } from '../lib/store-pickup-quotes';
 import { recordTokyoStorePrices, readPublishedTokyoStorePrices } from '../lib/tokyo-store-rendered';
@@ -14,6 +14,65 @@ const row = { id: 'row', franchise: 'Pokemon' as const, excel_product_id: 'K1', 
 const page = { id: 'page', status: 'generated', image_key: 'store/image.png', page_label: 'TOP-2',
   tokyo_store_rendered: recordTokyoStorePrices([card], displayDate, false, true, 1) } as GeneratedPageRow;
 const quote = (price: number) => ({ price } as StoreQuote);
+
+function offers(categories: string[]): PickupOffer[] {
+  return categories.map((category, index) => ({
+    card: { ...card, id: String(index), grade: category === 'BOX' ? 'BOX' : 'PSA10' },
+    category, franchise: 'Pokemon', price: 20000 - index, reference: 10000, boxPriceLowEnabled: false,
+  }));
+}
+function layouts(...slots: number[]): LayoutTemplateRow[] {
+  return slots.map(n => ({
+    id: 'store_' + n, store: 'manman-akihabara', franchise: 'Pokemon', kind: 'store',
+    is_active: true, slug: 'store_' + n, total_slots: n, priority: 1,
+  } as LayoutTemplateRow));
+}
+
+test.each([
+  { groups: [4, 4, 1], counts: [4, 5], slots: [4, 6] },
+  { groups: [4, 4, 2], counts: [4, 6], slots: [4, 6] },
+  { groups: [9], counts: [4, 5], slots: [4, 6] },
+  { groups: [2, 2], counts: [4], slots: [4] },
+  { groups: [1], counts: [1], slots: [1] },
+])('少数掲載をまとめ、$groups の商品を $slots 枠に $counts 件載せる', ({ groups, counts, slots }) => {
+  const input = offers(groups.flatMap((count, i) => Array<string>(count).fill('分類' + i)));
+  const plans = planStorePickup([...input].reverse(), layouts(1, 2, 4, 6, 9, 24));
+  expect(plans.map(p => p.items.length)).toEqual(counts);
+  expect(plans.map(p => p.layout.total_slots)).toEqual(slots);
+  expect(plans.flatMap(p => p.items)).toEqual(input);
+  if (groups.length === 1 && plans.length === 2) expect(plans.map(p => p.pageTitle)).toEqual(['分類0 1/2', '分類0 2/2']);
+});
+
+test('12月10日の掲載内訳では小カテゴリの4商品だけを混合し、4商品と3商品の単一カテゴリを保つ', () => {
+  const input = offers(['ピカチュウ', 'ピカチュウ', 'サポート', 'その他', 'ピカチュウ', 'ピカチュウ',
+    'その他', 'その他', 'イーブイ', 'AR/SAR', 'サポート']);
+  const plans = planStorePickup(input, layouts(1, 2, 4, 6));
+  expect(plans.map(p => [p.category, p.items.length, p.layout.total_slots])).toEqual([
+    ['ピカチュウ', 4, 4], ['カテゴリ混合', 4, 4], ['その他', 3, 4],
+  ]);
+  expect(plans[1].items.map(o => o.category)).toEqual(['サポート', 'イーブイ', 'AR/SAR', 'サポート']);
+  expect(plans.flatMap(p => p.items.map(o => o.card.id)).sort()).toEqual(input.map(o => o.card.id).sort());
+});
+
+test('別タイトル・PSA・BOX下段金額設定は少数でも別の表にする', () => {
+  const input = offers(['その他', 'BOX', 'BOX', 'その他']);
+  input[2].boxPriceLowEnabled = true;
+  input[3] = { ...input[3], franchise: 'ONE PIECE', card: { ...input[3].card, franchise: 'ONE PIECE' } };
+  const slot = layouts(4)[0];
+  const plans = planStorePickup(input, [slot, { ...slot, slug: 'box_4' }, { ...slot, franchise: 'ONE PIECE' }]);
+  expect(plans.map(p => [p.franchise, p.grade, p.boxPriceLowEnabled, p.items.length])).toEqual([
+    ['Pokemon', 'PSA10', false, 1], ['Pokemon', 'BOX', false, 1], ['Pokemon', 'BOX', true, 1],
+    ['ONE PIECE', 'PSA10', false, 1],
+  ]);
+});
+
+test('6枠未設定時は4枠で再配分し、大枠しかない商材では既存の大枠を使う', () => {
+  const nine = offers(Array<string>(9).fill('その他'));
+  const fourOnly = planStorePickup(nine, layouts(4));
+  expect(fourOnly.map(p => p.items.length)).toEqual([3, 3, 3]);
+  const largeOnly = planStorePickup(nine, layouts(30));
+  expect(largeOnly.map(p => [p.layout.total_slots, p.items.length])).toEqual([[30, 9]]);
+});
 
 test('描画した枠と表示設定を保存し、取得できない旧ページや重複する店頭価格を公開しない', () => {
   const cards = [card, { ...card, id: 'overflow' }];

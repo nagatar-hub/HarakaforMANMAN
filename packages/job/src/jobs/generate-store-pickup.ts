@@ -1,13 +1,15 @@
-import { randomUUID } from 'node:crypto';
-import { mkdir, rename, writeFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { FRANCHISES, formatPickupCopy, type Database, type OrderListItemRow, type PreparedCardRow, type TokyoBuybackProductRow } from '@haraka/shared';
 import { HARAKA_IMAGES_BUCKET } from '../lib/asset-storage.js';
-import { getJstDateParts } from '../lib/generation-date.js';
+import { jstDay } from '../lib/generation-date.js';
 import { highestReference, pickupCategory, planStorePickup, referenceNote, type PickupOffer } from '../lib/store-market-pickup.js';
 import { fetchStorePickupQuotes, indexStoreQuotes } from '../lib/store-pickup-quotes.js';
 import { createPickupRenderer } from '../lib/store-pickup-renderer.js';
+import { MIN_PICKUP_VIDEO_CARDS, PICKUP_VIDEO_CREDIT } from '../lib/store-pickup-video.js';
+import { RunIssues } from '../lib/run-issues.js';
 import { createSupabaseClientFromSecrets } from '../lib/supabase.js';
 import { readPublishedTokyoStorePrices } from '../lib/tokyo-store-rendered.js';
 import { STORE_NAME } from '../lib/store.js';
@@ -17,11 +19,6 @@ type Db = SupabaseClient<Database>;
 type OrderItem = Pick<OrderListItemRow, 'id' | 'franchise' | 'excel_product_id' | 'expansion' | 'match_status'>;
 type Product = Pick<TokyoBuybackProductRow, 'id' | 'franchise' | 'product_type' | 'origins'>;
 type Publication = ReturnType<typeof readPublishedTokyoStorePrices>;
-
-function jstDay(date: Date) {
-  const {year, month, day} = getJstDateParts(date);
-  return [year, month, day].join('-');
-}
 
 function kecakIds(product: Product): string[] {
   if (!Array.isArray(product.origins)) return [];
@@ -91,7 +88,7 @@ export function selectPickupOffers(listed: ReturnType<typeof matchPickupOrderRow
   return { matched, referencePrices };
 }
 
-async function discardUnpublishedImages(db: Db, editionId: string, paths: string[]) {
+async function discardUnpublishedMedia(db: Db, editionId: string, paths: string[]) {
   if (!paths.length) return;
   try {
     const { data } = await db.from('tokyo_store_pickup_edition').select('id').eq('id', editionId).maybeSingle().throwOnError();
@@ -100,12 +97,14 @@ async function discardUnpublishedImages(db: Db, editionId: string, paths: string
       if (error) throw error;
     }
   } catch (error) {
-    console.warn('[store-pickup] 未公開画像の削除を保留:', editionId, error);
+    console.warn('[store-pickup] 未公開素材の削除を保留:', editionId, error);
   }
 }
 
 export async function generateStorePickup(runId: string | undefined, options: {
-  db?: Db; localOutput?: string; cardImages?: ReadonlyMap<string, Buffer>; rarityIcons?: Map<string, Buffer>;
+  db?: Db; localOutput?: string; rarityIcons?: Map<string, Buffer>;
+  /** The caller has finished rendering the regular sheets. Unselected image buffers can now be released. */
+  cardImages?: Map<string, Buffer>;
 } = {}) {
   if (STORE_NAME !== STORE || !runId) throw new Error('東京満満のRunを指定してください');
   const db = options.db ?? await createSupabaseClientFromSecrets();
@@ -126,25 +125,57 @@ export async function generateStorePickup(runId: string | undefined, options: {
   const { quotes, checkedAt } = listed.length ? await fetchStorePickupQuotes() : { quotes: [], checkedAt: new Date().toISOString() };
   if (!options.localOutput && jstDay(new Date(checkedAt)) !== date) throw new Error('価格取得中に日付が変わりました');
   const { matched, referencePrices } = selectPickupOffers(listed, publication, indexStoreQuotes(quotes, checkedAt), checkedAt);
+  if (options.cardImages) {
+    const selectedIds = new Set(matched.map(item => item.card.id));
+    for (const id of options.cardImages.keys()) {
+      if (!selectedIds.has(id)) options.cardImages.delete(id);
+    }
+  }
   const editionId = randomUUID();
   const staged: string[] = [];
   const note = referenceNote(checkedAt, publication.sourceDate);
   const destination = options.localOutput ? join(options.localOutput, date) : undefined;
   if (destination) await mkdir(destination, { recursive: true });
+  const issues = new RunIssues([STORE, '店頭ピックアップ動画', runId].join(' '));
+  async function saveMedia(index: number, file: string, content: Buffer, type: 'image/png' | 'video/mp4') {
+    if (destination) {
+      const temporary = join(destination, editionId + '.part');
+      try {
+        await writeFile(temporary, content);
+        await rename(temporary, join(destination, file));
+      } finally {
+        await rm(temporary, { force: true });
+      }
+      return;
+    }
+    const path = `stores/${STORE}/store-pickups/${editionId}/${index}.${type === 'image/png' ? 'png' : 'mp4'}`;
+    staged.push(path);
+    const { error } = await db.storage.from(HARAKA_IMAGES_BUCKET).upload(path, content, { contentType: type });
+    if (error) throw error;
+  }
   try {
     const pages = [];
     if (matched.length) {
       const renderer = await createPickupRenderer(db, options.cardImages, options.rarityIcons);
       for (const [index, plan] of planStorePickup(matched, renderer.layouts).entries()) {
-        const { image, page } = await renderer.render(plan, index, publication.sourceDate, checkedAt);
-        if (destination) await writeFile(join(destination, page.file), image);
-        else {
-          const path = `stores/${STORE}/store-pickups/${editionId}/${index}.png`;
-          staged.push(path);
-          const { error } = await db.storage.from(HARAKA_IMAGES_BUCKET).upload(path, image, { contentType: 'image/png' });
-          if (error) throw error;
+        const { image, page, renderVideo } = await renderer.render(plan, index, publication.sourceDate, checkedAt);
+        await saveMedia(index, page.file, image, 'image/png');
+        let video: { videoFile: string; videoCredit: string } | undefined;
+        if (page.ids.length >= MIN_PICKUP_VIDEO_CARDS) {
+          const stagedBeforeVideo = staged.length;
+          try {
+            const mp4 = await renderVideo();
+            const digest = createHash('sha256').update(mp4).digest('hex').slice(0, 16);
+            const videoFile = page.file.replace(/-[\da-f]{16}\.png$/, '-' + digest + '.mp4');
+            await saveMedia(index, videoFile, mp4, 'video/mp4');
+            video = { videoFile, videoCredit: PICKUP_VIDEO_CREDIT };
+          } catch (error) {
+            // An interrupted upload can leave a blob even when Storage returned an error.
+            await discardUnpublishedMedia(db, editionId, staged.slice(stagedBeforeVideo));
+            issues.report('エンジニア対応', page.franchise + ' ' + page.pageTitle, '動画生成・保存失敗: ' + String(error));
+          }
         }
-        pages.push(page);
+        pages.push({ ...page, ...video });
       }
     }
     if (JSON.stringify(await readPages()) !== JSON.stringify(before)) throw new Error('照合中に店頭表が更新されました');
@@ -160,10 +191,13 @@ export async function generateStorePickup(runId: string | undefined, options: {
       await db.from('tokyo_store_pickup_edition').insert({ id: editionId, run_id: runId,
         business_date: date, checked_at: checkedAt, manifest, reference_prices: referencePrices }).throwOnError();
     }
-    console.log('[store-pickup] 注文リスト掲載 ' + listed.length + '件 / ピックアップ ' + matched.length + '件・' + pages.length + '枚');
+    const videoCount = pages.filter(page => page.videoFile).length;
+    console.log(`[store-pickup] 注文リスト掲載 ${listed.length}件 / ピックアップ ${matched.length}件・画像${pages.length}枚・動画${videoCount}本`);
     return manifest;
   } catch (error) {
-    await discardUnpublishedImages(db, editionId, staged);
+    await discardUnpublishedMedia(db, editionId, staged);
     throw error;
+  } finally {
+    if (!destination) await issues.notify();
   }
 }

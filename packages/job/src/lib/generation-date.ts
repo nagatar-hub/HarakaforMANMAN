@@ -19,6 +19,11 @@ export function getJstDateParts(date = new Date()): GenerationDateParts {
   };
 }
 
+export function jstDay(date: Date): string {
+  const { year, month, day } = getJstDateParts(date);
+  return [year, month, day].join('-');
+}
+
 export function parseBusinessDate(businessDate: string): GenerationDateParts {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(businessDate);
   if (!match) {

@@ -23,6 +23,7 @@ import { refreshTokyoPostalPages } from '@/lib/postal-refresh';
 import { GalleryCardPricing } from '@/components/gallery-card-pricing';
 import { formatPickupCopy } from '@haraka/shared';
 import type { GalleryImage } from '@/lib/gallery-store-pickups';
+import { PickupMediaPreview } from './pickup-media-preview';
 import type { ComponentProps } from 'react';
 
 type CardDetail = {
@@ -1050,9 +1051,9 @@ export function PageDetailModal({
               <p className="text-text-secondary">読み込み中...</p>
             ) : (
               <div className="flex flex-col sm:flex-row gap-4 sm:gap-6">
-                {/* Left: Page preview (hidden on mobile, shown on desktop) */}
-                {page?.image_url && (
-                  <div className={`hidden sm:block flex-shrink-0 ${wide ? 'w-72 xl:w-[26rem]' : 'w-64'}`}>
+                {page?.image_url && (pickup?.video
+                  ? <PickupMediaPreview imageUrl={page.image_url} label={page.page_label ?? 'ピックアップ買取表'} video={pickup.video} />
+                  : <div className={`hidden sm:block flex-shrink-0 ${wide ? 'w-72 xl:w-[26rem]' : 'w-64'}`}>
                     <img
                       src={pickup ? page.image_url : `${page.image_url}?t=${Date.now()}`}
                       alt={page.page_label || ''}

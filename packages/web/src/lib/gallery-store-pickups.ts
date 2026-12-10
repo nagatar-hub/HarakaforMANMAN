@@ -12,7 +12,7 @@ export type GalleryImage = {
   card_ids: string[];
   image_url: string | null;
   run_started_at: string;
-  pickup?: PickupCopyBlock & { editionUrl: string };
+  pickup?: PickupCopyBlock & { editionUrl: string; video?: { url: string; credit?: string } };
 };
 
 type PublishedPickup = PickupCopyBlock & {
@@ -20,6 +20,8 @@ type PublishedPickup = PickupCopyBlock & {
   grade: string;
   pageTitle?: string;
   file: string;
+  videoFile?: string;
+  videoCredit?: string;
   ids: string[];
 };
 
@@ -45,6 +47,7 @@ export function pickupGalleryPages(
     display_name: page.file, image_url: editionUrl + '/' + encodeURIComponent(page.file),
     card_ids: page.ids,
     pickup: { editionUrl, heading: page.heading, lines: page.lines,
+      video: page.videoFile ? { url: editionUrl + '/' + encodeURIComponent(page.videoFile), credit: page.videoCredit } : undefined,
       note: page.note ?? edition.note, checkedAt: page.checkedAt ?? edition.checkedAt },
   }));
 }

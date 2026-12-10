@@ -73,7 +73,7 @@ test('store regeneration publishes r2, then the same-run refresh replaces every 
     card_ids: [cards[index].id], image_key: `r1-${index}.png`, image_url: `https://images.invalid/r1-${index}.png`,
     peleka_snapshot: { ...r1, products: [product] },
   }));
-  const run = { id: runId, store: 'manman-akihabara', status: 'completed', generate_done_at: '2026-10-06T02:00:00Z',
+  const run = { id: runId, store: 'manman-akihabara', status: 'completed', started_at: '2026-10-06T00:00:00Z', generate_done_at: '2026-10-06T02:00:00Z',
     order_list_import_id: 'import', tokyo_snapshot_id: snapshotId };
   const tables: Record<string, any[]> = {
     run: [run], generated_page: [storePage, ...postalPages], prepared_card: cards,

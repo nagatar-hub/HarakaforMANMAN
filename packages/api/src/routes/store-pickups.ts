@@ -82,24 +82,31 @@ storePickupRoutes.get('/gallery/store-pickups/:id/:file', async c => {
   if (error) return c.json({ error: '店頭ピックアップを取得できませんでした' }, 503);
   if (!edition) return c.notFound();
   const pages = edition.manifest.pages;
-  if (!Array.isArray(pages) || !pages.every(page => typeof page?.file === 'string' && /^[^/\\]+\.png$/u.test(page.file))) return c.notFound();
+  if (!Array.isArray(pages) || !pages.every((page): page is { file: string; videoFile?: string } =>
+    typeof page?.file === 'string' && /^[^/\\]+\.png$/u.test(page.file) &&
+    (page.videoFile === undefined || (typeof page.videoFile === 'string' && /^[^/\\]+\.mp4$/u.test(page.videoFile)))
+  )) return c.notFound();
   const bucket = db.storage.from('haraka-images');
-  const asset = (index: number) => `stores/${tokyo}/store-pickups/${id}/${index}.png`;
+  const assets = pages.flatMap((page, index) => {
+    const prefix = `stores/${tokyo}/store-pickups/${id}/${index}`;
+    const image = { filename: page.file, path: prefix + '.png' };
+    return page.videoFile ? [image, { filename: page.videoFile, path: prefix + '.mp4' }] : [image];
+  });
   if (file !== 'pickup.zip') {
-    const index = pages.findIndex(page => page.file === file);
-    if (index < 0) return c.notFound();
+    const asset = assets.find(asset => asset.filename === file);
+    if (!asset) return c.notFound();
     const options = c.req.query('download') === '1' ? { download: file } : undefined;
-    return c.redirect(bucket.getPublicUrl(asset(index), options).data.publicUrl);
+    return c.redirect(bucket.getPublicUrl(asset.path, options).data.publicUrl);
   }
   const zip = new JSZip();
-  for (const [index, page] of pages.entries()) {
-    // Open each full-resolution PNG only when the ZIP stream reaches its entry.
+  for (const asset of assets) {
+    // Open each asset only when the ZIP stream reaches its entry.
     const bytes = async function* () {
-      const response = await fetch(bucket.getPublicUrl(asset(index)).data.publicUrl, { signal: c.req.raw.signal });
-      if (!response.ok || !response.body) throw Error(`買取表画像を取得できませんでした: ${index}`);
+      const response = await fetch(bucket.getPublicUrl(asset.path).data.publicUrl, { signal: c.req.raw.signal });
+      if (!response.ok || !response.body) throw Error(`買取表ファイルを取得できませんでした: ${asset.filename}`);
       yield* Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]);
     };
-    zip.file(page.file, Readable.from(bytes()));
+    zip.file(asset.filename, Readable.from(bytes()));
   }
   const stream = zip.generateNodeStream({ streamFiles: true, compression: 'STORE' });
   const output = new PassThrough();

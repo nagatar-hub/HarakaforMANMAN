@@ -83,3 +83,39 @@ test('詳細とPNG・ZIPには公開版の掲載商品・価格・画像だけ�
   assert.deepEqual(Object.keys(archive.files), [filename]);
   assert.deepEqual(await archive.file(filename)!.async('nodebuffer'), png);
 });
+
+test('動画の再生・保存・一括ZIPは公開版に記録したファイルだけを同じページから返す', async t => {
+  const { storePickupRoutes } = await import('../routes/store-pickups.js');
+  const root = '/gallery/store-pickups/' + editionId + '/';
+  const path = '/storage/v1/object/public/haraka-images/stores/manman-akihabara/store-pickups/' + editionId + '/';
+  const pages = [
+    { file: '01-ピカチュウ.png', videoFile: '01-ピカチュウ #1.mp4' },
+    { file: '02-サポート.png' },
+  ];
+  t.mock.method(globalThis, 'fetch', async (input: Parameters<typeof fetch>[0]) => {
+    const url = new URL(new Request(input).url);
+    if (url.pathname.endsWith('/tokyo_store_pickup_edition')) {
+      assert.equal(url.searchParams.get('id'), 'eq.' + editionId);
+      return Response.json([{ ...edition, manifest: { ...edition.manifest, pages } }]);
+    }
+    assert(url.pathname.startsWith(path));
+    return new Response(url.pathname.slice(path.length));
+  });
+  for (const suffix of ['', '?download=1']) {
+    const response = await storePickupRoutes.request(root + encodeURIComponent(pages[0].videoFile!) + suffix);
+    assert.equal(response.status, 302);
+    const redirect = new URL(response.headers.get('location')!);
+    assert.equal(redirect.pathname, path + '0.mp4');
+    assert.equal(redirect.searchParams.get('download'), suffix ? pages[0].videoFile : null);
+  }
+  assert.equal((await storePickupRoutes.request(root + encodeURIComponent('02-サポート.mp4'))).status, 404);
+  for (const suffix of ['', '?media=all']) {
+    const response = await storePickupRoutes.request(root + 'pickup.zip' + suffix);
+    const archive = await JSZip.loadAsync(await response.arrayBuffer(), { checkCRC32: true });
+    assert.deepEqual(Object.keys(archive.files), [pages[0].file, pages[0].videoFile, pages[1].file]);
+    assert.equal(await archive.file(pages[0].videoFile!)!.async('string'), '0.mp4');
+    assert.equal(await archive.file(pages[1].file)!.async('string'), '1.png');
+  }
+  pages[0].videoFile = '../escaped.mp4';
+  assert.equal((await storePickupRoutes.request(root + 'pickup.zip')).status, 404);
+});

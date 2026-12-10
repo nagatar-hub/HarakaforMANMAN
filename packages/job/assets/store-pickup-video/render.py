@@ -1,0 +1,621 @@
+"""Render one Tokyo Manman (manman-akihabara) store-pickup page as a video.
+
+Black x gold luxury stage, deliberately different motion from the Oripark
+left-slide: buyback table thumbnail -> dark stage; per card: the back flies
+up from below, spins 1.5 turns decelerating to the face, the price pops in,
+a short hold, then card + price plate burst into gold light particles while
+the next card already launches underneath.
+
+Input contract (same shape as the Oripark production renderer in
+harakawebapp packages/job):  python3 render.py <directory>
+  <directory>/sheet.png    buyback table image (opening thumbnail)
+  <directory>/<i>.img      card face images, i = 0..n-1, in page order
+  <directory>/back.img     optional card back (defaults to the bundled
+                           Pokemon back in the private media directory)
+  <directory>/page.json    {"checkedTime": "19:47",
+                             "credit": "BGM：Energy Drink／Reo",
+                             "cards": [{"price": 660000, "reference": 630000}, ...]}
+Writes <directory>/video.mp4 (1080x1920, 30fps, H.264 + AAC).
+Assets (BGM/SE/card back) come from the private media/ directory or TOKYO_PICKUP_VIDEO_MEDIA_DIR.
+
+Duration scales with the number of cards on the page: a 0.90s thumbnail,
+then one 2.90s cycle per card (4 cards = about 13.6s). Any count >= 1 works.
+BGM: Reo "Energy Drink", sliced from 14.0s of the track at decode time,
+0.7s fade-in / 0.7s fade-out, no ducking in between.
+"""
+import json
+import math
+import os
+import random
+import subprocess
+import sys
+from functools import lru_cache
+from pathlib import Path
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageEnhance, ImageOps
+
+ASSETS = Path(os.environ.get("TOKYO_PICKUP_VIDEO_MEDIA_DIR", Path(__file__).resolve().parent / "media"))
+W, H = 1080, 1920
+FPS = 30
+GOLD = (212, 175, 55)
+GOLD_LIGHT = (246, 226, 160)
+
+# Page state, filled by setup() before any frame is drawn.
+DIRECTORY = ITEMS = CHECKED = CREDIT = TOTAL = None
+STAGE = TABLE = BACK = FACES = PLATES = BURSTS = None
+CARD_H = 1195          # card box height: 856 wide x the standard card ratio
+
+
+@lru_cache(maxsize=32)
+def font(size):
+    if os.name == "nt":
+        path = Path(os.environ["WINDIR"]) / "Fonts" / "NotoSansJP-VF.ttf"
+        face = ImageFont.truetype(str(path), size)
+        face.set_variation_by_name("Bold")
+        return face
+    return ImageFont.truetype("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", size)
+
+
+def load_image(path):
+    with Image.open(path) as image:
+        image = ImageOps.exif_transpose(image)
+        if "A" in image.getbands():            # flatten on white, as printed
+            bg = Image.new("RGB", image.size, (255, 255, 255))
+            bg.paste(image, mask=image.getchannel("A"))
+            return bg
+        return image.convert("RGB")
+
+def radial(center, inner, outer, radius, power=1.6):
+    y, x = np.mgrid[0:H, 0:W].astype(float)
+    d = np.hypot((x - center[0]) / radius[0], (y - center[1]) / radius[1])
+    t = np.clip(d, 0, 1) ** power
+    img = np.zeros((H, W, 3))
+    for i in range(3):
+        img[:, :, i] = inner[i] * (1 - t) + outer[i] * t
+    return Image.fromarray(img.astype("uint8"), "RGB")
+
+
+def vignette(img, strength=0.55):
+    y, x = np.mgrid[0:H, 0:W].astype(float)
+    d = np.hypot((x - W / 2) / (W * 0.72), (y - H / 2) / (H * 0.62))
+    f = 1 - strength * np.clip(d - 0.45, 0, 1) ** 1.5
+    return Image.fromarray((np.asarray(img, float) * f[:, :, None]).clip(0, 255).astype("uint8"))
+
+
+def overlay(img, layer):
+    img.paste(Image.alpha_composite(img.convert("RGBA"), layer).convert("RGB"), (0, 0))
+    return img
+
+
+def particles(img, seed, count, colors, y_range=(60, 1700), r_max=5, blur=1.2, alpha=200):
+    rng = random.Random(seed)
+    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    for _ in range(count):
+        x, y = rng.uniform(20, W - 20), rng.uniform(*y_range)
+        r = rng.uniform(1, r_max)
+        c = rng.choice(colors)
+        d.ellipse([x - r, y - r, x + r, y + r], fill=c + (rng.randint(60, alpha),))
+    return overlay(img, layer.filter(ImageFilter.GaussianBlur(blur)))
+
+
+def sparkle(d, x, y, r, color, a=255):
+    d.polygon([(x, y - r), (x + r * .14, y - r * .14), (x + r, y), (x + r * .14, y + r * .14),
+               (x, y + r), (x - r * .14, y + r * .14), (x - r, y), (x - r * .14, y - r * .14)],
+              fill=color + (a,))
+
+
+def gradient_text(img, xy, text, size, colors, stroke=(20, 12, 0), stroke_w=3, glow=None):
+    f = font(size)
+    d0 = ImageDraw.Draw(img)
+    box = d0.textbbox((0, 0), text, font=f, stroke_width=stroke_w)
+    tw, th = box[2] - box[0], box[3] - box[1]
+    m = Image.new("L", (tw + 8, th + 8), 0)
+    ImageDraw.Draw(m).text((4 - box[0], 4 - box[1]), text, font=f, fill=255, stroke_width=stroke_w, stroke_fill=255)
+    body = Image.new("L", m.size, 0)
+    ImageDraw.Draw(body).text((4 - box[0], 4 - box[1]), text, font=f, fill=255)
+    grad = np.zeros((m.height, m.width, 3))
+    stops = np.linspace(0, 1, len(colors))
+    for i in range(3):
+        grad[:, :, i] = np.interp(np.linspace(0, 1, m.height), stops, [c[i] for c in colors])[:, None]
+    tile = Image.new("RGBA", m.size, stroke + (0,))
+    tile.putalpha(m)
+    face = Image.fromarray(grad.astype("uint8")).convert("RGBA")
+    face.putalpha(body)
+    tile = Image.alpha_composite(tile, face)
+    px, py = xy[0] - tile.width // 2, xy[1]
+    if glow:
+        g = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        sil = Image.new("RGBA", m.size, glow + (0,))
+        sil.putalpha(m)
+        g.paste(sil, (px, py), sil)
+        img = overlay(img, g.filter(ImageFilter.GaussianBlur(16)))
+        img = overlay(img, g.filter(ImageFilter.GaussianBlur(6)))
+    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    layer.paste(tile, (px, py), tile)
+    return overlay(img, layer)
+
+
+def fit_size(text, size, max_w):
+    d = ImageDraw.Draw(Image.new("RGB", (10, 10)))
+    while d.textlength(text, font=font(size)) > max_w:
+        size -= 2
+    return size
+
+
+# ------------------------------------------------------------------ timing
+TABLE_HOLD = 0.90          # thumbnail hold
+TRANSITION = 0.45          # table darkens into the stage
+FIRST = 1.25               # first card launch (overlaps the transition tail)
+CYCLE = 2.90               # launch to launch
+LAUNCH = 0.48              # fly up + overshoot settle
+SPIN_T0, SPIN = 0.48, 0.72  # 1.5 turns, decelerating
+PRICE_T = 1.32             # price pops in (no count-up)
+BURST_T = 2.55             # particle burst; next launch at 2.90 overlaps it
+
+CARD_W = 856
+CARD_CX, CARD_CY = 540, 762
+PLATE = (70, 1268, 940, 272)
+
+
+def clamp(t):
+    return max(0.0, min(1.0, t))
+
+
+def ease_out_back(t, s=1.35):
+    t = clamp(t) - 1
+    return 1 + (s + 1) * t ** 3 + s * t ** 2
+
+
+def ease_out_quart(t):
+    return 1 - (1 - clamp(t)) ** 4
+
+
+def ease_out_cubic(t):
+    return 1 - (1 - clamp(t)) ** 3
+
+
+def smooth(t):
+    t = clamp(t)
+    return t * t * (3 - 2 * t)
+
+
+# ------------------------------------------------------------------- stage
+def stage():
+    img = radial((540, 760), (58, 48, 30), (6, 5, 6), (760, 1050), power=1.35)
+    cone = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    ImageDraw.Draw(cone).polygon([(452, -40), (628, -40), (1010, 1560), (70, 1560)],
+                                 fill=(255, 232, 180, 72))
+    img = overlay(img, cone.filter(ImageFilter.GaussianBlur(70)))
+    cone2 = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    ImageDraw.Draw(cone2).polygon([(500, -40), (580, -40), (880, 1500), (200, 1500)],
+                                  fill=(255, 240, 200, 34))
+    img = overlay(img, cone2.filter(ImageFilter.GaussianBlur(50)))
+    floor = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    ImageDraw.Draw(floor).ellipse([90, 1420, 990, 1640], fill=(230, 196, 110, 70))
+    img = overlay(img, floor.filter(ImageFilter.GaussianBlur(55)))
+    img = particles(img, 11, 260, [GOLD, GOLD_LIGHT, (255, 240, 200)], r_max=3.4, alpha=150)
+    d = ImageDraw.Draw(img)
+    d.rectangle([26, 26, W - 27, H - 27], outline=(150, 122, 58), width=2)
+    d.rectangle([40, 40, W - 41, H - 41], outline=(96, 78, 38), width=1)
+    for cx, cy in [(26, 26), (W - 27, 26), (26, H - 27), (W - 27, H - 27)]:
+        d.polygon([(cx, cy - 13), (cx + 13, cy), (cx, cy + 13), (cx - 13, cy)], fill=GOLD)
+    return vignette(img, 0.35)
+
+
+_rng = random.Random(7)
+DUST = [(_rng.uniform(50, W - 50), _rng.uniform(60, 1700), _rng.uniform(1.2, 3.6),
+         _rng.uniform(0, 6.28), _rng.uniform(6, 20)) for _ in range(150)]
+
+
+def draw_dust(img, t):
+    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    for x, y, r, ph, sp in DUST:
+        yy = (y - t * sp) % 1760 + 40
+        xx = x + 14 * math.sin(t * 0.5 + ph)
+        a = int(70 + 130 * (0.5 + 0.5 * math.sin(t * 1.7 + ph * 3)))
+        d.ellipse([xx - r, yy - r, xx + r, yy + r], fill=(246, 226, 160, a))
+    return overlay(img, layer.filter(ImageFilter.GaussianBlur(1.4)))
+
+
+# ------------------------------------------------------------------- cards
+def rounded(src, width):
+    h = round(width * src.height / src.width)
+    im = src.resize((width, h), Image.Resampling.LANCZOS).convert("RGBA")
+    mask = Image.new("L", im.size, 0)
+    ImageDraw.Draw(mask).rounded_rectangle([0, 0, width - 1, h - 1], radius=36, fill=255)
+    im.putalpha(mask)
+    return im
+
+
+def price_plate(item):
+    """RGBA plate tile (with shadow padding) matching the A still."""
+    pad = 40
+    x, y, w, h = pad, pad, PLATE[2], PLATE[3]
+    tile = Image.new("RGBA", (w + 2 * pad, h + 2 * pad), (0, 0, 0, 0))
+    sh = Image.new("RGBA", tile.size, (0, 0, 0, 0))
+    ImageDraw.Draw(sh).rounded_rectangle([x, y + 14, x + w, y + h + 14], radius=18,
+                                         fill=(0, 0, 0, 200))
+    tile = Image.alpha_composite(tile, sh.filter(ImageFilter.GaussianBlur(16)))
+    d = ImageDraw.Draw(tile)
+    d.rounded_rectangle([x, y, x + w, y + h], radius=18, fill=(14, 12, 10, 255),
+                        outline=GOLD + (255,), width=3)
+    d.line([x + 46, y + h - 4, x + w - 46, y + h - 4], fill=GOLD + (255,), width=5)
+    # gold gradient price, rendered on a temp RGB then keyed back in
+    tmp = Image.new("RGB", (W, H), (14, 12, 10))
+    text = f"¥{item['price']:,}"
+    tmp = gradient_text(tmp, (W // 2, 26), text, fit_size(text, 156, w - 70),
+                        [(255, 244, 196), (232, 198, 96), (168, 128, 42), (240, 214, 130)])
+    tile.paste(tmp.crop(((W - w) // 2 + 4, 0, (W + w) // 2 - 4, 196)), (x + 4, y + 4))
+    d = ImageDraw.Draw(tile)
+    d.rounded_rectangle([x, y, x + w, y + h], radius=18, outline=GOLD + (255,), width=3)
+    d.text((x + w // 2, y + 202), f"※1参考価格：¥{item['reference']:,}",
+           font=font(52), anchor="mt", fill=(206, 198, 182, 255))
+    return tile, pad
+
+
+def shade(im, f):
+    if f >= 0.999:
+        return im
+    arr = np.asarray(im).astype(float)
+    arr[:, :, :3] *= f
+    return Image.fromarray(arr.clip(0, 255).astype("uint8"), "RGBA")
+
+
+def paste_center(img, tile, cx, cy, alpha=1.0):
+    if alpha < 1.0:
+        tile = tile.copy()
+        tile.putalpha(tile.getchannel("A").point(lambda a: int(a * alpha)))
+    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    layer.paste(tile, (round(cx - tile.width / 2), round(cy - tile.height / 2)), tile)
+    return overlay(img, layer)
+
+
+def card_shadow(img, w, cy, strength=200):
+    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    ImageDraw.Draw(layer).rounded_rectangle(
+        [CARD_CX - w / 2 + 8, cy - CARD_H / 2 + 34, CARD_CX + w / 2 + 8, cy + CARD_H / 2 + 34],
+        radius=36, fill=(0, 0, 0, strength))
+    return overlay(img, layer.filter(ImageFilter.GaussianBlur(24)))
+
+
+def light_sweep_tile(face, u):
+    """u 0..1: a warm sheen band travelling across the card."""
+    w, h = face.size
+    y, x = np.mgrid[0:h, 0:w].astype(float)
+    pos = (x / w) * 0.82 + (y / h) * 0.38
+    center = -0.15 + u * 1.5
+    band = np.exp(-((pos - center) ** 2) / (2 * 0.10 ** 2 / 9))
+    a = (band * 165 * (np.asarray(face.getchannel("A"), float) / 255)).astype("uint8")
+    sheen = Image.new("RGBA", face.size, (255, 246, 214, 0))
+    sheen.putalpha(Image.fromarray(a))
+    return Image.alpha_composite(face, sheen)
+
+
+# --------------------------------------------------------------- particles
+def make_burst(seed):
+    rng = random.Random(seed)
+    parts = []
+    rects = [(CARD_CX - CARD_W / 2, CARD_CY - CARD_H / 2, CARD_W, CARD_H, 680),
+             (PLATE[0], PLATE[1], PLATE[2], PLATE[3], 230)]
+    for rx, ry, rw, rh, n in rects:
+        for _ in range(n):
+            x, y = rx + rng.uniform(0, rw), ry + rng.uniform(0, rh)
+            dx, dy = x - CARD_CX, y - (CARD_CY + 90)
+            dist = max(60.0, math.hypot(dx, dy))
+            speed = rng.uniform(160, 880) * (0.45 + dist / 700)
+            ang = math.atan2(dy, dx) + rng.gauss(0, 0.35)
+            parts.append(dict(
+                x=x, y=y, vx=math.cos(ang) * speed, vy=math.sin(ang) * speed - rng.uniform(60, 300),
+                r=rng.choice([1.6, 2.2, 2.8, 3.6, 4.6, 6.0]),
+                c=rng.choice([(255, 240, 195), (246, 220, 140), (232, 198, 96),
+                              (255, 252, 235), (212, 175, 55)]),
+                ph=rng.uniform(0, 6.28), life=rng.uniform(0.55, 1.05),
+                star=rng.random() < 0.035))
+    return parts
+
+
+def draw_burst(img, parts, t):
+    """t seconds since the burst."""
+    if t < 0 or t > 1.15:
+        return img
+    # opening flash
+    if t < 0.14:
+        f = (1 - t / 0.14) ** 1.5
+        layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        ImageDraw.Draw(layer).ellipse([CARD_CX - 620, CARD_CY - 620, CARD_CX + 620, CARD_CY + 760],
+                                      fill=(255, 236, 185, int(125 * f)))
+        img = overlay(img, layer.filter(ImageFilter.GaussianBlur(90)))
+    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    drag = (1 - math.exp(-2.6 * t)) / 2.6          # eased travel
+    for p in parts:
+        if t > p["life"]:
+            continue
+        x = p["x"] + p["vx"] * drag + 16 * math.sin(t * 5 + p["ph"]) * t
+        y = p["y"] + p["vy"] * drag - 130 * t * t + 60 * t ** 3   # rise, then settle
+        fade = clamp(1 - (t / p["life"]) ** 2.2)
+        tw = 0.65 + 0.35 * math.sin(t * 22 + p["ph"] * 4)
+        a = int(255 * fade * tw)
+        if a <= 4:
+            continue
+        r = p["r"] * (1.25 - 0.45 * t)
+        if p["star"]:
+            sparkle(d, x, y, r * 5.2, p["c"], a)
+        else:
+            d.ellipse([x - r, y - r, x + r, y + r], fill=p["c"] + (a,))
+    img = overlay(img, layer.filter(ImageFilter.GaussianBlur(7)))   # glow
+    return overlay(img, layer)
+
+
+# ------------------------------------------------------------------- intro
+def table_frame():
+    src = load_image(DIRECTORY / "sheet.png")
+    fill = src.resize((round(W * 1.9), round(W * 1.9 * src.height / src.width)),
+                      Image.Resampling.LANCZOS)
+    fill = fill.crop(((fill.width - W) // 2, (fill.height - H) // 2,
+                      (fill.width + W) // 2, (fill.height + H) // 2))
+    img = ImageEnhance.Brightness(fill.filter(ImageFilter.GaussianBlur(46))).enhance(0.62)
+    scale = min(W / src.width, H / src.height)
+    fg = src.resize((round(src.width * scale), round(src.height * scale)),
+                    Image.Resampling.LANCZOS)
+    img.paste(fg, ((W - fg.width) // 2, (H - fg.height) // 2))
+    return img
+
+
+def footnotes(img, alpha=1.0):
+    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+    # Align the last line with Oripark's footer (40, 1844 on a 1080 x 1920 frame).
+    last_line_y = H - 76
+    for y, line in [(last_line_y - 52, f"※1 買取チェッカー調べ（{CHECKED}時点）"), (last_line_y, CREDIT)]:
+        d.text((40, y), line, font=font(32), anchor="lm",
+               fill=(235, 228, 214, int(255 * alpha)),
+               stroke_width=3, stroke_fill=(5, 5, 8, int(255 * alpha)))
+    return overlay(img, layer)
+
+
+# ------------------------------------------------------------------- frame
+def draw_card(img, i, t):
+    """t seconds since this card's launch. Returns img."""
+    if t < 0 or t >= BURST_T:
+        return img
+    face = FACES[i]
+    if t < SPIN_T0:                                   # fly up from below
+        def pos(tt):
+            e = ease_out_back(tt / LAUNCH)
+            return CARD_CY + (1 - e) * 1420
+        cy = pos(t)
+        img = card_shadow(img, CARD_W, cy, 150)
+        for dt, a in ((0.07, 0.20), (0.045, 0.32), (0.022, 0.45)):   # motion ghosts
+            if t - dt > 0 and t < 0.34:
+                img = paste_center(img, BACK, CARD_CX, pos(t - dt), a)
+        # gold trail under the card
+        if t < 0.36:
+            layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+            d = ImageDraw.Draw(layer)
+            rng = random.Random(50 + i)
+            for _ in range(90):
+                x = CARD_CX + rng.gauss(0, 300)
+                y = cy + CARD_H / 2 + rng.uniform(-40, 520)
+                r = rng.uniform(1.5, 4.5)
+                d.ellipse([x - r, y - r * 3, x + r, y + r * 3],
+                          fill=(246, 220, 140, int(200 * (1 - t / 0.36))))
+            img = overlay(img, layer.filter(ImageFilter.GaussianBlur(3)))
+        return paste_center(img, BACK, CARD_CX, cy)
+
+    spin_t = (t - SPIN_T0) / SPIN
+    if spin_t < 1:                                    # 1.5 turns, decelerating
+        theta = math.radians(540 * (1 - (1 - clamp(spin_t)) ** 2.4))
+        c = math.cos(theta)
+        tile = BACK if c >= 0 else face
+        w = max(3, round(CARD_W * abs(c)))
+        lift = -26 * math.sin(math.pi * clamp(spin_t))
+        img = card_shadow(img, w, CARD_CY + lift, 190)
+        squashed = shade(tile.resize((w, CARD_H), Image.Resampling.BICUBIC),
+                         0.42 + 0.58 * abs(c))
+        img = paste_center(img, squashed, CARD_CX, CARD_CY + lift)
+        if abs(c) < 0.30:                             # gold edge flash
+            layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+            ImageDraw.Draw(layer).rectangle(
+                [CARD_CX - 4, CARD_CY + lift - CARD_H / 2, CARD_CX + 4, CARD_CY + lift + CARD_H / 2],
+                fill=(255, 238, 190, int(230 * (1 - abs(c) / 0.30))))
+            img = overlay(img, layer.filter(ImageFilter.GaussianBlur(6)))
+        return img
+
+    # landed face: light sweep, then the price pops in
+    stop = SPIN_T0 + SPIN
+    bounce = 1 + 0.018 * math.exp(-9 * (t - stop)) * math.cos((t - stop) * 34)
+    tile = face
+    if t - stop < 0.42:
+        tile = light_sweep_tile(face, (t - stop) / 0.42)
+    if abs(bounce - 1) > 0.001:
+        tile = tile.resize((round(CARD_W * bounce), round(CARD_H * bounce)),
+                           Image.Resampling.BICUBIC)
+    img = card_shadow(img, tile.width, CARD_CY)
+    img = paste_center(img, tile, CARD_CX, CARD_CY)
+    if t >= PRICE_T:
+        u = clamp((t - PRICE_T) / 0.18)
+        s = 0.72 + 0.28 * ease_out_back(u, s=2.2)
+        plate, pad = PLATES[i]
+        scaled = plate.resize((round(plate.width * s), round(plate.height * s)),
+                              Image.Resampling.BICUBIC)
+        img = paste_center(img, scaled, CARD_CX, PLATE[1] + PLATE[3] / 2,
+                           alpha=clamp(u * 3))
+        if u < 1:                                     # sparkle ring on the pop
+            layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+            d = ImageDraw.Draw(layer)
+            rng = random.Random(9)
+            for _ in range(26):
+                ang = rng.uniform(0, 6.28)
+                x = CARD_CX + math.cos(ang) * (430 + 90 * u)
+                y = PLATE[1] + PLATE[3] / 2 + math.sin(ang) * (130 + 50 * u)
+                sparkle(d, x, y, rng.uniform(10, 26) * (1 - u * 0.5),
+                        (255, 240, 195), int(255 * (1 - u)))
+            img = overlay(img, layer.filter(ImageFilter.GaussianBlur(1.5)))
+    return img
+
+
+def frame(t):
+    if t < TABLE_HOLD:
+        return TABLE.copy()
+    img = draw_dust(STAGE.copy(), t)
+    starts = [FIRST + i * CYCLE for i in range(len(ITEMS))]
+    for i, s in enumerate(starts):                    # bursts under the next card
+        img = draw_burst(img, BURSTS[i], t - s - BURST_T)
+    for i, s in enumerate(starts):
+        img = draw_card(img, i, t - s)
+    if t < TABLE_HOLD + TRANSITION:                   # table darkens away
+        u = smooth((t - TABLE_HOLD) / TRANSITION)
+        dark = ImageEnhance.Brightness(TABLE).enhance(1 - 0.92 * u)
+        img = Image.blend(dark, img, u ** 1.4)
+        return img
+    img = footnotes(img, clamp((t - TABLE_HOLD - TRANSITION) / 0.25))
+    tail = TOTAL - t
+    if tail < 0.45:                                   # lights down at the end
+        img = ImageEnhance.Brightness(img).enhance(0.25 + 0.75 * clamp(tail / 0.45))
+    return img
+
+
+# ------------------------------------------------------------------- audio
+SR = 48000
+BGM_FADE_IN = 0.7          # gentle rise across the thumbnail hold; full level by the darkening
+
+
+def load_audio(name, start=0, duration=None):
+    segment = ["-ss", str(start), "-t", str(duration)] if duration is not None else []
+    raw = subprocess.run(["ffmpeg", "-v", "error", *segment, "-i", str(ASSETS / name),
+                          "-ac", "2", "-ar", str(SR), "-f", "f32le", "-"],
+                         capture_output=True, check=True).stdout
+    return np.frombuffer(raw, dtype=np.float32).reshape(-1, 2).astype(np.float64)
+
+
+def place(mix, clip, at, gain=1.0, trim=None, fade_out=0.0, skip=0.0):
+    a = clip[int(skip * SR):]
+    if trim:
+        a = a[:int(trim * SR)]
+    a = a * gain
+    if fade_out:
+        n = min(len(a), int(fade_out * SR))
+        a[-n:] *= np.linspace(1, 0, n)[:, None]
+    s = int(at * SR)
+    if s < 0:
+        a, s = a[-s:], 0
+    end = min(len(mix), s + len(a))
+    if end > s:
+        mix[s:end] += a[:end - s]
+
+
+def soundtrack():
+    mix = np.zeros((int(TOTAL * SR), 2))
+    bgm = load_audio("bgm-energy-drink-reo.mp3", start=14, duration=TOTAL)
+    if len(bgm) < len(mix):                                            # very long pages only
+        bgm = np.tile(bgm, (len(mix) // len(bgm) + 1, 1))
+    bgm = bgm[:len(mix)] * 0.42                                      # base level only
+    n = int(BGM_FADE_IN * SR)
+    bgm[:n] *= np.linspace(0, 1, n)[:, None] ** 1.5
+    n = int(0.7 * SR)
+    bgm[-n:] *= np.linspace(1, 0, n)[:, None] ** 1.5
+    mix[:len(bgm)] += bgm
+
+    se = {k: load_audio(f"se-{k}.mp3") for k in
+          ("spotlight1", "machdash1", "metal-logo2", "text-impact2", "shine4", "kira2")}
+    place(mix, se["spotlight1"], TABLE_HOLD + 0.12, gain=1.15)
+    for i in range(len(ITEMS)):
+        s = FIRST + i * CYCLE
+        place(mix, se["machdash1"], s - 0.04, gain=1.05, trim=0.62, fade_out=0.18)   # hyu
+        place(mix, se["metal-logo2"], s + SPIN_T0 + SPIN - 0.02, gain=0.95, trim=0.9,
+              fade_out=0.25)                                                          # spin stop
+        place(mix, se["kira2"], s + SPIN_T0 + SPIN, gain=0.8, trim=0.7, fade_out=0.2)
+        place(mix, se["text-impact2"], s + PRICE_T - 0.05, gain=1.15, trim=1.1,
+              fade_out=0.3)                                                           # price pa
+        place(mix, se["shine4"], s + BURST_T - 0.03, gain=1.5, trim=1.25,
+              fade_out=0.45)                                                          # pan, particles
+    peak = np.max(np.abs(mix))
+    if peak > 0.97:
+        mix *= 0.97 / peak
+    return mix
+
+# -------------------------------------------------------------------- setup
+def _card_tile(src):
+    """Contain the artwork in the fixed card box, rounded corners, RGBA.
+
+    Standard portrait cards fill the box exactly. Wider artwork (BOX and
+    the like) is contained and centred, leaving the stage visible around
+    it; the shadow and particle burst still use the full box.
+    """
+    scale = min(CARD_W / src.width, CARD_H / src.height)
+    im = src.resize((max(1, round(src.width * scale)), max(1, round(src.height * scale))),
+                    Image.Resampling.LANCZOS).convert("RGBA")
+    mask = Image.new("L", im.size, 0)
+    ImageDraw.Draw(mask).rounded_rectangle([0, 0, im.width - 1, im.height - 1],
+                                           radius=min(36, im.width // 2, im.height // 2), fill=255)
+    im.putalpha(mask)
+    tile = Image.new("RGBA", (CARD_W, CARD_H), (0, 0, 0, 0))
+    tile.paste(im, ((CARD_W - im.width) // 2, (CARD_H - im.height) // 2), im)
+    return tile
+
+
+def setup(directory):
+    global DIRECTORY, ITEMS, CHECKED, CREDIT, TOTAL
+    global STAGE, TABLE, BACK, FACES, PLATES, BURSTS
+    DIRECTORY = Path(directory)
+    page = json.loads((DIRECTORY / "page.json").read_text(encoding="utf-8"))
+    ITEMS = page["cards"]
+    if not ITEMS:
+        raise ValueError("page.json has no cards")
+    CHECKED = page["checkedTime"]
+    credit = page.get("credit", "BGM：Energy Drink／Reo")
+    CREDIT = credit if credit.startswith("※2") else "※2 " + credit
+    TOTAL = FIRST + CYCLE * (len(ITEMS) - 1) + BURST_T + 1.15
+    STAGE = stage()
+    TABLE = table_frame()
+    FACES = [_card_tile(load_image(DIRECTORY / f"{i}.img")) for i in range(len(ITEMS))]
+    back_path = DIRECTORY / "back.img"
+    back = load_image(back_path if back_path.exists() else ASSETS / "card-back.jpg")
+    BACK = _card_tile(ImageEnhance.Sharpness(back).enhance(1.6))
+    PLATES = [price_plate(it) for it in ITEMS]
+    BURSTS = [make_burst(100 + i) for i in range(len(ITEMS))]
+    return page
+
+
+def _frame_bytes(f):
+    return np.asarray(frame(f / FPS), dtype=np.uint8).tobytes()
+
+
+def render(directory):
+    page = setup(directory)
+    directory = Path(directory)
+    audio = directory / "audio.f32"
+    audio.write_bytes(soundtrack().astype(np.float32).tobytes())
+    args = ["ffmpeg", "-y", "-v", "error",
+            "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-",
+            "-f", "f32le", "-ac", "2", "-ar", str(SR), "-i", str(audio),
+            "-c:v", "libx264", "-threads", "2", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "192k",
+            "-metadata", "comment=" + page.get("credit", ""),
+            "-movflags", "+faststart", "-shortest", str(directory / "video.mp4")]
+    n = round(TOTAL * FPS)
+    # A running Tokyo generate job also holds the original card images in Node.
+    workers = max(1, min(4, int(os.environ.get("PICKUP_VIDEO_WORKERS", 1))))
+    with subprocess.Popen(args, stdin=subprocess.PIPE) as proc:
+        try:
+            if workers > 1 and os.name != "nt":   # fork inherits the page state
+                from multiprocessing import get_context
+                with get_context("fork").Pool(workers) as pool:
+                    for start in range(0, n, workers):
+                        for data in pool.map(_frame_bytes, range(start, min(n, start + workers))):
+                            proc.stdin.write(data)
+            else:
+                for f in range(n):
+                    proc.stdin.write(_frame_bytes(f))
+        finally:
+            proc.stdin.close()
+        if proc.wait() != 0:
+            raise RuntimeError("FFmpeg could not finish the pickup video")
+
+
+if __name__ == "__main__":
+    render(Path(sys.argv[1]))

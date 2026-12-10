@@ -1,5 +1,4 @@
 import { FRANCHISES, type Franchise, type LayoutTemplateRow, type PreparedCardRow } from '@haraka/shared';
-import { selectLayoutCombination } from './layout-selector.js';
 import type { StoreQuote } from './store-pickup-quotes.js';
 
 export type PickupOffer = {
@@ -15,8 +14,12 @@ const pokemonFamilies = [
 ];
 const supporters = new Set(['アイリス','アセロラ','アローラの仲間たち','オカルトマニア','こわいおねえさん','サナ','リーリエ','がんばリーリエ','エクバリーリエ','ルザミーネ']);
 
+function isBox(card: PreparedCardRow) {
+  return card.grade === 'BOX' || card.grade === '未開封BOX';
+}
+
 export function pickupCategory(card: PreparedCardRow, published: string, expansion: string | null) {
-  if (card.grade === 'BOX' || card.grade === '未開封BOX') return 'BOX';
+  if (isBox(card)) return 'BOX';
   const tag = card.tag?.split('/')[0]?.trim();
   if (card.franchise === 'Pokemon') {
     const name = card.card_name.normalize('NFKC').replace(/\([^)]*\)/gu, '').trim();
@@ -28,35 +31,97 @@ export function pickupCategory(card: PreparedCardRow, published: string, expansi
   return (published || tag || 'その他').replaceAll('_', '・');
 }
 
-export function planStorePickup(offers: PickupOffer[], layouts: LayoutTemplateRow[]) {
-  const pages: PickupPlan[] = [];
-  for (const franchise of FRANCHISES) {
-    const sorted = offers.filter(o => o.franchise === franchise)
-      .sort((a, b) => b.price - a.price || a.card.card_name.localeCompare(b.card.card_name, 'ja') || a.card.id.localeCompare(b.card.id));
-    const groups = new Map<string, PickupOffer[]>();
-    for (const offer of sorted) {
-      // A page regenerated after the BOX display setting changed can legitimately differ from its neighbors.
-      const key = JSON.stringify([offer.category, offer.category === 'BOX' && offer.boxPriceLowEnabled]);
-      const group = groups.get(key);
-      if (group) group.push(offer);
-      else groups.set(key, [offer]);
+function compareOffers(a: PickupOffer, b: PickupOffer) {
+  return b.price - a.price || a.card.card_name.localeCompare(b.card.card_name, 'ja') || a.card.id.localeCompare(b.card.id);
+}
+
+function groupBy<T>(items: T[], keyOf: (item: T) => string): T[][] {
+  const groups = new Map<string, T[]>();
+  for (const item of items) {
+    const key = keyOf(item);
+    const group = groups.get(key);
+    if (group) group.push(item);
+    else groups.set(key, [item]);
+  }
+  return [...groups.values()];
+}
+
+/** Normally use four items, allowing the last page to take five or six. */
+function splitPickupItems(items: PickupOffer[], target: number, capacity: number) {
+  const pages: PickupOffer[][] = [];
+  for (let from = 0; from < items.length;) {
+    const remaining = items.length - from;
+    let count = remaining;
+    if (remaining > capacity) {
+      // With only four slots available, nine items need 3+3+3 to avoid a singleton.
+      const minFill = Math.min(3, Math.floor(remaining / Math.ceil(remaining / capacity)));
+      const followingPages = Math.ceil((remaining - target) / capacity);
+      count = Math.min(target, remaining - followingPages * minFill);
     }
-    for (const items of groups.values()) {
-      const { category, boxPriceLowEnabled } = items[0];
-      const candidates = layouts.filter(l => l.store === 'manman-akihabara' && l.kind === 'store' && l.franchise === franchise
-        && l.is_active && l.slug.startsWith('box_') === (category === 'BOX'));
-      const combination = selectLayoutCombination(items.length, candidates);
-      if (!combination?.layouts.length) throw new Error('店頭テンプレート不足: ' + franchise + ' ' + category);
-      let cursor = 0;
-      for (const [index, layout] of combination.layouts.entries()) {
-        const chunk = items.slice(cursor, cursor + layout.total_slots);
-        const pageTitle = combination.layouts.length === 1 ? category : category + ' ' + (index + 1) + '/' + combination.layouts.length;
-        pages.push({ franchise, category, grade: category === 'BOX' ? 'BOX' : 'PSA10', pageTitle, layout, items: chunk, boxPriceLowEnabled });
-        cursor += chunk.length;
-      }
-    }
+    pages.push(items.slice(from, from + count));
+    from += count;
   }
   return pages;
+}
+
+function packPickupCategories(offers: PickupOffer[], target: number, capacity: number) {
+  const pages: PickupOffer[][] = [];
+  let loose: PickupOffer[] = [];
+  for (const group of groupBy(offers, offer => offer.category)) {
+    for (const chunk of splitPickupItems(group, target, capacity)) {
+      if (chunk.length <= 2) loose.push(...chunk);
+      else pages.push(chunk);
+    }
+  }
+  if (loose.length > 0 && loose.length <= 2) {
+    // Fill a short page first. For equal sizes keep the earlier category pages intact.
+    const receiver = pages.slice().reverse().filter(p => p.length + loose.length <= capacity)
+      .sort((a, b) => a.length - b.length)[0];
+    if (receiver) {
+      receiver.push(...loose);
+      loose = [];
+    }
+  }
+  // If a small pool cannot fill its own pages, redistribute the last compatible page with it.
+  while (pages.length && loose.length < Math.min(3, capacity) * Math.ceil(loose.length / capacity)) {
+    loose.push(...pages.pop()!);
+  }
+  pages.push(...splitPickupItems(loose.sort(compareOffers), target, capacity));
+  return pages.map(items => items.sort(compareOffers));
+}
+
+export function planStorePickup(offers: PickupOffer[], layouts: LayoutTemplateRow[]): PickupPlan[] {
+  const plans: PickupPlan[] = [];
+  for (const franchise of FRANCHISES) {
+    const sorted = offers.filter(o => o.franchise === franchise).sort(compareOffers);
+    // Different BOX low-price settings require separate printed sheets.
+    const groups = groupBy(sorted, offer => isBox(offer.card) ? 'BOX-' + offer.boxPriceLowEnabled : 'PSA10');
+    const sheets: PickupPlan[] = [];
+    for (const group of groups) {
+      const box = isBox(group[0].card);
+      const candidates = layouts.filter(l => l.store === 'manman-akihabara' && l.kind === 'store' && l.franchise === franchise
+        && l.is_active && l.total_slots > 0 && l.slug.startsWith('box_') === box)
+        .sort((a, b) => a.total_slots - b.total_slots || (b.priority ?? 0) - (a.priority ?? 0));
+      if (!candidates.length) throw new Error('店頭テンプレート不足: ' + franchise + ' ' + group[0].category);
+      const largest = candidates[candidates.length - 1].total_slots;
+      const smallestUsable = candidates.find(l => l.total_slots >= 4)?.total_slots ?? largest;
+      // Some franchises only have a large BOX template. Keep using its actual capacity.
+      const target = smallestUsable > 6 ? smallestUsable : Math.min(4, largest);
+      const capacity = Math.min(largest, target + 2);
+      for (const items of packPickupCategories(group, target, capacity)) {
+        const category = items.every(item => item.category === items[0].category) ? items[0].category : 'カテゴリ混合';
+        const layout = candidates.find(l => l.total_slots >= items.length)!;
+        sheets.push({ franchise, category, grade: box ? 'BOX' : 'PSA10', pageTitle: category, layout, items,
+          boxPriceLowEnabled: items[0].boxPriceLowEnabled });
+      }
+    }
+    sheets.sort((a, b) => compareOffers(a.items[0], b.items[0]));
+    for (const group of groupBy(sheets, sheet => sheet.category)) {
+      if (group.length > 1) group.forEach((sheet, index) => { sheet.pageTitle += ' ' + (index + 1) + '/' + group.length; });
+    }
+    plans.push(...sheets);
+  }
+  return plans;
 }
 
 export function highestReference(offers: StoreQuote[]) {

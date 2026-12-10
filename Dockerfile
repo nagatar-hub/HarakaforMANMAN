@@ -20,7 +20,8 @@ RUN npm ci --workspace=packages/shared --workspace=packages/api --workspace=pack
 COPY tsconfig.base.json ./
 COPY packages/shared/ packages/shared/
 COPY packages/api/ packages/api/
-COPY packages/job/ packages/job/
+COPY packages/job/tsconfig.json packages/job/
+COPY packages/job/src/ packages/job/src/
 
 RUN npm run build -w packages/shared && \
     npm run build -w packages/api && \

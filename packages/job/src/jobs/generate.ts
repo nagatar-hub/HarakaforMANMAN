@@ -38,6 +38,7 @@ import { publishTokyoPostalSheet } from '../lib/tokyo-postal-sheet.js';
 import { recordTokyoStorePrices } from '../lib/tokyo-store-rendered.js';
 import { prepareTokyoRenderableCards } from '../lib/tokyo-renderable-cards.js';
 import { generateStorePickup } from './generate-store-pickup.js';
+import { MIN_PICKUP_VIDEO_CARDS } from '../lib/store-pickup-video.js';
 export { prepareTokyoRenderableCards } from '../lib/tokyo-renderable-cards.js';
 import { loadStorePricingSettings } from '../lib/pricing-settings.js';
 import { applyCurrentShinsokuBoxPrices, loadShinsokuBoxPriceMap } from '../lib/shinsoku-box-price-source.js';
@@ -873,15 +874,17 @@ export async function runGenerate() {
       }
     }
     let pickupFailed = false;
+    let missingPickupVideos = 0;
     if (tokyoSnapshot) {
       try {
-        await generateStorePickup(run.id, { db: supabase, cardImages: tokyoImageBuffers, rarityIcons: rarityIconCache });
+        const edition = await generateStorePickup(run.id, { db: supabase, cardImages: tokyoImageBuffers, rarityIcons: rarityIconCache });
+        missingPickupVideos = edition?.pages.filter(page => page.ids.length >= MIN_PICKUP_VIDEO_CARDS && !page.videoFile).length ?? 0;
       } catch (error) {
         pickupFailed = true;
         issues.report('エンジニア対応', '店頭ピックアップ', String(error));
       }
     }
-    const hasFailures = failedPages > 0 || sheetPublishFailed || pickupFailed;
+    const hasFailures = failedPages > 0 || sheetPublishFailed || pickupFailed || missingPickupVideos > 0;
 
     if (failedPages > 0) {
       console.warn(`[generate] ⚠️ 失敗ページ: ${failedPages}`);
@@ -891,6 +894,7 @@ export async function runGenerate() {
       ...(failedPages > 0 ? [`${failedPages}ページが失敗`] : []),
       ...(sheetPublishFailed ? ['Google Sheet更新に失敗'] : []),
       ...(pickupFailed ? ['店頭ピックアップ生成に失敗'] : []),
+      ...(missingPickupVideos > 0 ? [`店頭ピックアップ${missingPickupVideos}ページは画像のみ公開`] : []),
     ];
 
     // Discord 通知: 成功（失敗ありなら警告色）

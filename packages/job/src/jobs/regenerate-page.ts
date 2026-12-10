@@ -11,9 +11,9 @@ import { createSupabaseClientFromSecrets } from '../lib/supabase.js';
 import { getAccessToken, getBuybackSheetAccessToken } from '../lib/auth.js';
 import { isBuybackSheetPublishDisabled, publishManmanBuybackSheet } from '../lib/buyback-sheet.js';
 import { COLOR, sendDiscordNotification } from '../lib/discord.js';
+import { fetchMetadataAccessToken, runCloudRunJob } from '../lib/cloud-run.js';
 import { composePage } from '../lib/image-composer.js';
 import { recordTokyoStorePrices } from '../lib/tokyo-store-rendered.js';
-import { generateStorePickup } from './generate-store-pickup.js';
 import { downloadDriveFile, downloadImagesWithConcurrency } from '../lib/google-drive.js';
 import { downloadTemplateAsset } from '../lib/asset-storage.js';
 import { makeBoxLayout } from '../lib/box-layout.js';
@@ -36,6 +36,7 @@ import { applyCurrentShinsokuBoxPrices, loadShinsokuBoxPriceMap } from '../lib/s
 import {
   formatGenerationDate,
   getJstDateParts,
+  jstDay,
   parseBusinessDate,
   resolveGenerationDisplayDate,
 } from '../lib/generation-date.js';
@@ -51,7 +52,7 @@ import type {
 import { FRANCHISE_STORAGE_SLUG } from '@haraka/shared';
 
 type RunRow = Database['public']['Tables']['run']['Row'];
-type OwnedPageRun = Pick<RunRow, 'id' | 'order_list_import_id'> & { tokyo_snapshot_id?: string | null };
+type OwnedPageRun = Pick<RunRow, 'id' | 'started_at' | 'order_list_import_id'> & { tokyo_snapshot_id?: string | null };
 
 const LABEL_MAP: Record<string, string> = {
   'ピカチュウ': 'pikachu',
@@ -115,7 +116,7 @@ async function findOwnedPageRunId(
 
   const { data: run, error: runError } = await supabase
     .from('run')
-    .select('id, order_list_import_id, tokyo_snapshot_id')
+    .select('id, started_at, order_list_import_id, tokyo_snapshot_id')
     .eq('id', page.run_id)
     .eq('store', STORE_NAME)
     .maybeSingle<OwnedPageRun>();
@@ -545,9 +546,26 @@ async function _runRegeneratePage(
     });
   }
 
-  if (tokyoSnapshot && !isPostal) {
+  const runStart = new Date(ownedRun.started_at);
+  if (tokyoSnapshot && page.kind === 'store' && Number.isFinite(runStart.getTime()) && jstDay(runStart) === jstDay(new Date())) {
     try {
-      await generateStorePickup(page.run_id, { db: supabase, cardImages: cardImageBuffers, rarityIcons: rarityIconBuffers });
+      if (process.env.K_SERVICE) {
+        // The gallery API forks this worker. Its instance can be suspended after the PNG is visible.
+        await runCloudRunJob({
+          jobName: process.env.GENERATE_JOB_NAME?.trim() || `haraka-${STORE_NAME}-generate`,
+          projectId: process.env.GCP_PROJECT_ID || 'spectre-tomstocks-20260227',
+          region: process.env.GCP_LOCATION || process.env.GCP_REGION || 'asia-northeast1',
+          taskCount: 1,
+          containerOverrides: [{ env: [
+            { name: 'JOB_NAME', value: 'generate-store-pickup' }, { name: 'STORE_NAME', value: STORE_NAME },
+            { name: 'RUN_ID', value: page.run_id }, { name: 'TRIGGER', value: 'regenerate-page' },
+          ] }],
+          tokenFetcher: fetchMetadataAccessToken,
+        });
+      } else {
+        const { generateStorePickup } = await import('./generate-store-pickup.js');
+        await generateStorePickup(page.run_id, { db: supabase, cardImages: cardImageBuffers, rarityIcons: rarityIconBuffers });
+      }
     } catch (error) {
       console.error('[regenerate-page] 店頭ピックアップ更新失敗:', error);
       await sendDiscordNotification({ title: '🟡 店頭ピックアップ更新失敗', description: String(error),

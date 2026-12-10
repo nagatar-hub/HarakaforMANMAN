@@ -9,6 +9,8 @@ const mockPostalFetch: jest.Mock = jest.fn();
 let mockDb: unknown;
 let mockDisabled = false;
 jest.mock('../jobs/generate-store-pickup', () => ({ generateStorePickup: jest.fn() }));
+const mockLaunchJob: jest.Mock = jest.fn();
+jest.mock('../lib/cloud-run', () => ({ runCloudRunJob: (...args: unknown[]) => mockLaunchJob(...args), fetchMetadataAccessToken: jest.fn() }));
 let mockBoxPriceLowEnabled = false;
 jest.mock('../lib/supabase', () => ({ createSupabaseClientFromSecrets: async () => mockDb }));
 jest.mock('../lib/auth', () => ({ getAccessToken: async () => 'test', getBuybackSheetAccessToken: async () => 'test' }));
@@ -51,12 +53,12 @@ test.each([
       process.env.STORE_NAME = store; process.env.PAGE_ID = 'page';
       const layout = { rows: [], priceBoxWidth: 100, priceBoxHeight: 20, cardFit: 'contain' };
       const card = { id: 'card', run_id: 'run', card_name: '[BOX]テスト', grade: 'BOX', tag: 'BOX', price_high: 9300, price_low: 1111 };
-      const page = { id: 'page', run_id: 'run', franchise: 'Pokemon', layout_template_id: 'box-layout', card_ids: ['card'], page_label: 'BOX', page_index: 0 };
+      const page = { id: 'page', run_id: 'run', kind: 'store', franchise: 'Pokemon', layout_template_id: 'box-layout', card_ids: ['card'], page_label: 'BOX', page_index: 0 };
       mockDb = {
         from: (table: string) => {
           let single = false, updating = false;
           const query: Record<string, unknown> = {};
-          const result = () => ({ data: table === 'run' ? single ? { id: 'run', order_list_import_id: 'import', tokyo_snapshot_id: snapshot } : [{ id: 'run' }]
+          const result = () => ({ data: table === 'run' ? single ? { id: 'run', started_at: new Date().toISOString(), order_list_import_id: 'import', tokyo_snapshot_id: snapshot } : [{ id: 'run' }]
             : table === 'generated_page' ? page : table === 'prepared_card' ? [card]
               : table === 'order_list_import' ? { business_date: '2026-09-07' }
                 : table === 'asset_profile' ? [{ layout_config: layout, total_slots: 30, template_box_storage_path: 'wrong-legacy-template' }]
@@ -79,6 +81,7 @@ test.each([
       }
       await runRegeneratePage();
       expect(require('../jobs/generate-store-pickup').generateStorePickup).toHaveBeenCalledTimes(legacy ? 0 : 1);
+      expect(mockLaunchJob).not.toHaveBeenCalled();
       expect(mockLoadPrices).toHaveBeenCalledTimes(legacy ? 1 : 0);
       expect(mockApplyPrices).toHaveBeenCalledTimes(legacy ? 1 : 0);
       expect(mockLoadSettings).toHaveBeenCalledTimes(1);
@@ -107,9 +110,12 @@ test('Tokyo regeneration stays pending until catalog sync, then failed sync can 
   const originalStore = process.env.STORE_NAME;
   const originalPage = process.env.PAGE_ID;
   const statuses: string[] = [];
+  const originalService = process.env.K_SERVICE;
+  let startedAt = new Date().toISOString();
   try {
     jest.resetModules(); jest.clearAllMocks();
     process.env.STORE_NAME = 'manman-akihabara'; process.env.PAGE_ID = 'page';
+    process.env.K_SERVICE = 'haraka-manman-akihabara-api';
     // 実シート出力は未完了ページを拒否するため、出力時点のページ状態を記録する。
     const statusesAtSheetPublish: string[] = [];
     mockPublish.mockImplementation(async () => {
@@ -120,13 +126,13 @@ test('Tokyo regeneration stays pending until catalog sync, then failed sync can 
       .mockResolvedValue({ revision: 2, count: 1, productsSha256: 'local' });
     const layout = { rows: [], priceBoxWidth: 100, priceBoxHeight: 20, cardFit: 'contain' };
     const card = { id: 'card', run_id: 'run', card_name: '[BOX]テスト', grade: 'BOX', tag: 'BOX', price_high: 9300, price_low: 1111 };
-    const page = { id: 'page', run_id: 'run', franchise: 'Pokemon', layout_template_id: 'box-layout', card_ids: ['card'], page_label: 'BOX', page_index: 0 };
+    const page = { id: 'page', run_id: 'run', kind: 'store', franchise: 'Pokemon', layout_template_id: 'box-layout', card_ids: ['card'], page_label: 'BOX', page_index: 0 };
     mockDb = {
       from: (table: string) => {
         let single = false;
         const query: Record<string, unknown> = {};
         const result = () => ({ data: table === 'run' ? single
-          ? { id: 'run', order_list_import_id: 'import', tokyo_snapshot_id: 'snapshot' } : [{ id: 'run' }]
+          ? { id: 'run', started_at: startedAt, order_list_import_id: 'import', tokyo_snapshot_id: 'snapshot' } : [{ id: 'run' }]
           : table === 'generated_page' ? page : table === 'prepared_card' ? [card]
             : table === 'order_list_import' ? { business_date: '2026-09-07' }
               : table === 'asset_profile' ? [{ layout_config: layout, total_slots: 30 }]
@@ -145,6 +151,7 @@ test('Tokyo regeneration stays pending until catalog sync, then failed sync can 
     await expect(runRegeneratePage()).rejects.toThrow('catalog boundary failed');
     expect(statuses).toEqual(['pending', 'failed']);
     expect(statusesAtSheetPublish).toEqual([]);
+    expect(mockLaunchJob).not.toHaveBeenCalled();
     expect(mockCatalogPublish).toHaveBeenLastCalledWith(
       mockDb, 'run', 'https://peleka.invalid/catalog', 'local-token', 'page',
     );
@@ -153,11 +160,31 @@ test('Tokyo regeneration stays pending until catalog sync, then failed sync can 
     await runRegeneratePage();
     expect(statuses).toEqual(['pending', 'generated']);
     expect(statusesAtSheetPublish).toEqual(['generated']);
+    expect(mockLaunchJob).toHaveBeenCalledTimes(1);
+    expect(mockLaunchJob).toHaveBeenCalledWith(expect.objectContaining({
+      jobName: 'haraka-manman-akihabara-generate', taskCount: 1, containerOverrides: [{ env: [
+        { name: 'JOB_NAME', value: 'generate-store-pickup' }, { name: 'STORE_NAME', value: 'manman-akihabara' },
+        { name: 'RUN_ID', value: 'run' }, { name: 'TRIGGER', value: 'regenerate-page' },
+      ] }],
+    }));
+    expect(require('../jobs/generate-store-pickup').generateStorePickup).not.toHaveBeenCalled();
     expect(mockCatalogPublish).toHaveBeenLastCalledWith(
       mockDb, 'run', 'https://peleka.invalid/catalog', 'local-token', 'page',
     );
+    statuses.length = 0;
+    mockLaunchJob.mockRejectedValueOnce(new Error('launch response lost'));
+    await runRegeneratePage();
+    expect(statuses).toEqual(['pending', 'generated']);
+    expect(mockLaunchJob).toHaveBeenCalledTimes(2);
+    expect(mockNotify).toHaveBeenCalledWith(expect.objectContaining({ description: expect.stringContaining('launch response lost') }));
+    expect(require('../jobs/generate-store-pickup').generateStorePickup).not.toHaveBeenCalled();
+
+    startedAt = '2020-01-01T00:00:00.000Z';
+    await runRegeneratePage();
+    expect(mockLaunchJob).toHaveBeenCalledTimes(2);
   } finally {
     mockDisabled = false;
+    if (originalService === undefined) delete process.env.K_SERVICE; else process.env.K_SERVICE = originalService;
     if (originalStore === undefined) delete process.env.STORE_NAME; else process.env.STORE_NAME = originalStore;
     if (originalPage === undefined) delete process.env.PAGE_ID; else process.env.PAGE_ID = originalPage;
   }
