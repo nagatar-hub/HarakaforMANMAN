@@ -231,7 +231,7 @@ export function tokyoProductCandidates(orderRows: OrderRow[], products: CheckerP
     const id = `${offer.source_product_id}:${offer.condition_id}:${offer.edition_id}`;
     if (validPrice(offer.buy_price)) {
       const shopPrices = shopPricesByOffer.get(id) ?? new Map<number, number>();
-      shopPrices.set(offer.shop_id, offer.buy_price);
+      shopPrices.set(offer.shop_id, Math.max(shopPrices.get(offer.shop_id) ?? 0, offer.buy_price));
       shopPricesByOffer.set(id, shopPrices);
     }
     const current = checkerCandidates.get(id);
