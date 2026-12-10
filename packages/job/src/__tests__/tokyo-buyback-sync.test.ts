@@ -66,6 +66,16 @@ test('branch quotes keep exact edition and condition and exclude stale or unsupp
   ]);
 });
 
+test.each([false, true])('duplicate offers for a branch retain its maximum in either order (reversed=%s)', reversed => {
+  const product = { source_product_id: 2, category: 'pokemon', name: 'テスト', full_name: null, model_number: '1/1' };
+  const offer = { source_product_id: 2, shop_id: 11, condition_id: 1, edition_id: 0, buy_price: 125000 };
+  const offers = [offer, { ...offer, buy_price: 115000 }, { ...offer, shop_id: 73, buy_price: 120000 }];
+  const rows = tokyoProductCandidates([], [product], reversed ? offers.reverse() : offers);
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({ shopId: 11, sourcePrice: 125000,
+    shopQuotes: [{ shopId: 11, rawPrice: 125000 }, { shopId: 73, rawPrice: 120000 }] });
+});
+
 test('a previous-day KECAK order list keeps its lineup row but never prices as today', () => {
   const rows = [{ id: 'k1', excel_product_id: 'k1', franchise: 'Pokemon', card_name: 'カイ', list_no: '236/172',
     grade: 'PSA10', match_status: 'matched', source_price: 130000 }];
