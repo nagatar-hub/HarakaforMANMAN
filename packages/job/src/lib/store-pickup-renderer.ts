@@ -12,15 +12,17 @@ async function addPickupBanners(image: Buffer) {
   const { width } = await sharp(image).metadata();
   if (!width) throw new Error('店頭画像の幅が取得できません');
   const height = Math.ceil(width * 0.052);
-  const fontSize = Math.floor(height * 0.70);
+  const fontSize = Math.max(1, Math.floor(height * 0.72));
   const phrase = '秋葉原最高価格で買取中！';
-  const count = Math.max(1, Math.floor(width / (fontSize * (phrase.length + 1))));
-  const labels = Array.from({ length: count }, (_, i) =>
-    `<text x="${width * (i + 0.5) / count}" y="${height * 0.77}">${phrase}</text>`).join('');
+  const repeats = Math.ceil(width / (fontSize * phrase.length)) + 2;
+  // Close the full-width exclamation mark's side bearings where the phrases meet.
+  const kern = -fontSize / 4;
+  const ticker = Array.from({ length: repeats }, (_, i) =>
+    `<tspan dx="${i === 0 ? 0 : kern}">${phrase.slice(0, -1)}</tspan><tspan dx="${kern}">！</tspan>`).join('');
   const band = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">
     <rect width="100%" height="100%" fill="#000"/>
-    <g text-anchor="middle" fill="#e7bf55"
-      font-family="Noto Sans CJK JP, Noto Sans JP, Meiryo, Yu Gothic, sans-serif" font-size="${fontSize}" font-weight="900">${labels}</g>
+    <text x="${-fontSize * 0.6}" y="${height * 0.79}" transform="skewX(-8)" fill="#e7bf55"
+      font-family="Noto Sans CJK JP, Noto Sans JP, Meiryo, Yu Gothic, sans-serif" font-size="${fontSize}" font-weight="900">${ticker}</text>
   </svg>`);
   return sharp(image).extend({ top: height, bottom: height, left: 0, right: 0, background: '#000' })
     .composite([{ input: band, gravity: 'north' }, { input: band, gravity: 'south' }]).png().toBuffer();

@@ -41,7 +41,7 @@ test('同じ注文リストの正確な商材・IDだけを使い、未描画の
   expect(selected([])).toEqual([]);
 });
 
-test('既存カテゴリと東京店頭テンプレを使い、上下に全く同じ黒地・金文字のPNG帯を追加する', async () => {
+test.each([800, 1240])('%ipxの東京店頭テンプレで上下の黒帯に金文字が端まで詰まって続く', async width => {
   expect(pickupCategory(card, 'TOP', null)).toBe('ピカチュウ');
   const layout = { id: 'tokyo', store: 'manman-akihabara', franchise: 'Pokemon', kind: 'store', is_active: true,
     grid_cols: 1, total_slots: 1, slug: 'one', priority: 1,
@@ -52,14 +52,26 @@ test('既存カテゴリと東京店頭テンプレを使い、上下に全く�
   const plans = planStorePickup([offer], [layout, { ...layout, id: 'other', store: 'oripark', priority: 99 },
     { ...layout, id: 'postal', kind: 'postal', priority: 100 }]);
   expect(plans.map(plan => plan.layout.id)).toEqual(['tokyo']);
-  const template = await sharp({ create: { width: 800, height: 300, channels: 3, background: '#fff' } }).png().toBuffer();
+  const template = await sharp({ create: { width, height: 300, channels: 3, background: '#fff' } }).png().toBuffer();
   const face = await sharp({ create: { width: 54, height: 65, channels: 3, background: '#256a91' } }).png().toBuffer();
   const image = await renderPickupImage(plans[0], profile, template, face, new Map([[card.id, face]]), '2026-12-10');
-  const height = Math.ceil(800 * 0.052);
-  expect(await sharp(image).metadata()).toMatchObject({ width: 800, height: 300 + 2 * height, format: 'png' });
-  const band = (top: number) => sharp(image).extract({ left: 0, top, width: 800, height }).removeAlpha().raw().toBuffer();
+  const height = Math.ceil(width * 0.052);
+  expect(await sharp(image).metadata()).toMatchObject({ width, height: 300 + 2 * height, format: 'png' });
+  const band = (top: number) => sharp(image).extract({ left: 0, top, width, height }).removeAlpha().raw().toBuffer();
   const upper = await band(0);
   expect(upper.equals(await band(height + 300))).toBe(true);
   expect([...upper.subarray(0, 3)]).toEqual([0, 0, 0]);
   expect(upper.includes(Buffer.from([231, 191, 85]))).toBe(true);
+  // Inspect the rendered pixels, including both edges and the join after each '！'.
+  let blankColumns = 0;
+  let longestGap = 0;
+  for (let x = 0; x < width; x++) {
+    let hasInk = false;
+    for (let y = 0; y < height && !hasInk; y++) {
+      hasInk = upper[(y * width + x) * 3] > 32;
+    }
+    blankColumns = hasInk ? 0 : blankColumns + 1;
+    longestGap = Math.max(longestGap, blankColumns);
+  }
+  expect(longestGap).toBeLessThanOrEqual(Math.ceil(height * 0.25));
 });
