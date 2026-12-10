@@ -9,6 +9,9 @@ test('JSTの前日0時から確認時刻までに更新された価格のみを�
   expect(isRecentQuote(quote.updatedAt, checked)).toBe(true);
   expect(isRecentQuote('2026-12-08T23:59:59+09:00', checked)).toBe(false);
   expect(isRecentQuote('2026-12-10T01:00:01+09:00', checked)).toBe(false);
+  expect(isRecentQuote('2026-12-09', checked)).toBe(false);
+  expect(isRecentQuote('2026-02-30T09:00:00+09:00', '2026-03-02T12:00:00+09:00')).toBe(false);
+  expect(indexStoreQuotes([{ ...quote, updatedAt: '2026-12-10T01:00:01+09:00' }], checked)(card)).toEqual([]);
 });
 test('取得した各店の単独商品を高値順に照合し、同名別型番・別版・別状態を除外', () => {
   const lookup = indexStoreQuotes([quote, {...quote, outlet:'checker/21', price:9500},

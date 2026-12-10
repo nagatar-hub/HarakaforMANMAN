@@ -31,8 +31,19 @@ function amount(v: unknown) {
   const n = Number(v);
   return Number.isSafeInteger(n) && n > 0 ? n : 0;
 }
+function quoteTimestamp(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const timestamp = value.trim();
+  const match = /^(\d{4}-\d{2}-\d{2})[ T](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?$/i.exec(timestamp);
+  if (!match) return null;
+  const day = Date.parse(match[1] + 'T00:00:00Z');
+  if (!Number.isFinite(day) || new Date(day).toISOString().slice(0, 10) !== match[1]) return null;
+  return checkerShopTimestamp(timestamp);
+}
 export function isRecentQuote(iso: string, checkedAt: string) {
-  const now = Date.parse(checkedAt), updated = Date.parse(iso);
+  const timestamp = quoteTimestamp(iso);
+  if (!timestamp) return false;
+  const now = Date.parse(checkedAt), updated = Date.parse(timestamp);
   return Number.isFinite(now) && Number.isFinite(updated) && updated <= now && tokyoDay(updated) >= tokyoDay(now - 86400_000);
 }
 function printedNumber(franchise: string, value: string) {
@@ -173,7 +184,7 @@ export function checkerQuotes(shopId: number, payload: unknown): StoreQuote[] {
   return rows(shop.products).flatMap(r => {
     const franchise = franchises[String(r.category_id)];
     const grade = { '1': 'PSA10', '2': 'BOX' }[String(r.condition_id)];
-    const updatedAt = checkerShopTimestamp(r.price_updated_at);
+    const updatedAt = quoteTimestamp(r.price_updated_at);
     const editionId = Number(r.edition_id ?? 0);
     if (!franchise || !grade || !Number.isSafeInteger(editionId) || editionId < 0 || !updatedAt || !r.name || !amount(r.product_id)) return [];
     const variant = [r.holo_type,r.aspect].filter(Boolean).join(' ') ||
@@ -208,7 +219,7 @@ async function officialBirth(): Promise<StoreQuote[]> {
   const games = new Set(rows(titles).filter(r => r.conditionGroup === 'psa10' && r.storeEnabled === true).map(r => r.game));
   return rows(record(data).products).flatMap(r => {
     const franchise = gameNames[String(r.game)];
-    const updatedAt = checkerShopTimestamp(r.priceUpdatedAt);
+    const updatedAt = quoteTimestamp(r.priceUpdatedAt);
     if (!franchise || !r.id || !updatedAt || r.condition !== 'PSA10' || !games.has(r.game)) return [];
     const name = String(r.name).replace(String(r.code ?? ''), '').replace(/\[\s*\]/g,'').replace(/\s+'-\s*$/, '').trim();
     return [{franchise, grade: 'PSA10', name, number: String(r.code ?? ''), outlet: 'checker/4', product: String(r.id), official: true,
@@ -229,7 +240,7 @@ async function officialUsagi(): Promise<StoreQuote[]> {
     if (!response.ok) throw Error('ウサギカードサロン HTTP ' + response.status);
     const board = record(await response.json());
     if (board.store_name !== 'Usagi Card Salon' || board.state !== 'ok' || board.unconfirmed !== false) continue;
-    const updatedAt = checkerShopTimestamp(board.generated_at);
+    const updatedAt = quoteTimestamp(board.generated_at);
     if (!updatedAt || tokyoDay(Date.parse(updatedAt)) !== board.date) continue;
     for (const group of ['added','changed','closed','to_ask']) {
       for (const r of rows(board[group])) {
