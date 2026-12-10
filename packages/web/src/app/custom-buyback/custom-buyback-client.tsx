@@ -9,6 +9,7 @@ import { SortableContext, arrayMove, rectSortingStrategy, sortableKeyboardCoordi
 import type { CustomBuybackCatalogCard, CustomBuybackFranchise, CustomBuybackItemRow, CustomBuybackPageRow, CustomBuybackProductType, CustomBuybackSheetRow, CustomPagePlan, LayoutTemplateRow } from '@haraka/shared';
 import { tokyoBusinessDate } from '@haraka/shared';
 import { downloadImagesAsZip, downloadSingleImage } from '@/lib/download-images';
+import { formatCustomBuybackList } from '@/lib/custom-buyback-list';
 import { SortableBuybackCard, passthroughImageLoader } from './sortable-buyback-card';
 import { DEFAULT_CATALOG_FILTERS, catalogSearchParams, customBuybackCsv, isCatalogPriceRangeValid, reorderCustomBuybackItems, safeDownloadName, type CatalogFilters } from './custom-buyback-state';
 
@@ -302,6 +303,16 @@ export function CustomBuybackClient({ initialSheetId, enableTokyoFranchises = fa
       if (rows[0]) await selectSheet(rows[0].id); setFlash({ type: 'success', message: 'カスタム買取表を削除しました' });
     } catch (error) { showError(error); } finally { setBusy(null); }
   }
+  async function copyList() {
+    if (!detail?.items.length) return;
+    try {
+      await navigator.clipboard.writeText(formatCustomBuybackList(detail.items));
+      setFlash({ type: 'success', message: `${detail.items.length}件をコピーしました` });
+    } catch {
+      setFlash({ type: 'error', message: '一覧をコピーできませんでした。クリップボードへのアクセスを許可して、もう一度お試しください。' });
+    }
+  }
+
   function downloadCsv() {
     if (!detail) return;
     const blob = new Blob([customBuybackCsv(detail.items)], { type: 'text/csv;charset=utf-8' });
@@ -334,7 +345,7 @@ export function CustomBuybackClient({ initialSheetId, enableTokyoFranchises = fa
         </aside>
         <section className="min-w-0">
           {loading ? <div className="rounded-2xl border border-border-card bg-card-bg p-12 text-center text-text-secondary">読み込み中...</div> : !detail ? <CreateSheetPanel busy={busy === 'create'} onCreate={createSheet} enableTokyoFranchises={enableTokyoFranchises} /> : <div className="space-y-5">
-            <SheetToolbar detail={detail} busy={busy} generatedCount={generatedPages.length} onDisplayDateChange={(value) => void updateDisplayDate(value)} onAdd={openCatalog} onClone={() => void cloneSheet()} onRefresh={() => void refreshPrices(true)} onResetRefresh={() => void refreshPrices(false)} onRender={() => void renderSheet()} onCsv={downloadCsv} onZip={() => void downloadImagesAsZip(generatedPages.map((page) => ({ image_url: page.image_url!, filename: `${safeDownloadName(detail.sheet.name)}_${String(page.page_index + 1).padStart(2, '0')}.png` })), `${safeDownloadName(detail.sheet.name)}.zip`)} onDelete={() => void deleteSheet()} />
+            <SheetToolbar detail={detail} busy={busy} generatedCount={generatedPages.length} onDisplayDateChange={(value) => void updateDisplayDate(value)} onAdd={openCatalog} onClone={() => void cloneSheet()} onRefresh={() => void refreshPrices(true)} onResetRefresh={() => void refreshPrices(false)} onRender={() => void renderSheet()} onCopy={enableTokyoFranchises ? () => void copyList() : undefined} onCsv={downloadCsv} onZip={() => void downloadImagesAsZip(generatedPages.map((page) => ({ image_url: page.image_url!, filename: `${safeDownloadName(detail.sheet.name)}_${String(page.page_index + 1).padStart(2, '0')}.png` })), `${safeDownloadName(detail.sheet.name)}.zip`)} onDelete={() => void deleteSheet()} />
             {showCatalog && createPortal(<CatalogPanel catalogSource={detail.sheet.catalog_source} productType={detail.sheet.product_type} filters={catalogFilters} setFilters={setCatalogFilters} result={catalog} knownCards={catalogKnownCards} selection={catalogSelection} loading={catalogLoading} error={catalogError} busy={busy} existingSourceIds={new Set(detail.items.map((item) => item.source_shinsoku_id ?? (item.source_kaitori_product_id == null ? item.source_prepared_card_id : String(item.source_kaitori_product_id))).filter((id): id is string => Boolean(id)))} onToggle={(id) => setCatalogSelection((current) => toggleSet(current, id))} onSelectVisible={(ids) => setCatalogSelection((current) => new Set([...current, ...ids]))} onClearSelection={() => setCatalogSelection(new Set())} onAdd={() => void addCatalogCards()} onClose={closeCatalog} />, document.body)}
             {detail.sheet.price_business_date !== tokyoBusinessDate() && <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">この表の価格基準日は {detail.sheet.price_business_date} です。「最新価格へ更新」で最新化できます。</div>}
             {detail.items.length === 0 ? <button type="button" onClick={openCatalog} className="flex min-h-72 w-full flex-col items-center justify-center rounded-2xl border-2 border-dashed border-warm-300 bg-card-bg/50 hover:border-accent hover:bg-accent-light"><span className="text-4xl">＋</span><strong className="mt-2">商品を追加</strong><span className="mt-1 text-sm text-text-secondary">商品カタログから複数選択できます</span></button> : <>
@@ -378,14 +389,16 @@ function Choice({ selected, onClick, children, disabled = false }: { selected: b
   return <button type="button" onClick={onClick} disabled={disabled} className={`flex min-h-16 flex-col items-center justify-center rounded-xl border px-3 py-2 text-sm transition disabled:cursor-not-allowed disabled:opacity-40 ${selected ? 'border-accent bg-accent-light text-accent ring-1 ring-accent' : 'border-border-card bg-white hover:border-warm-400'}`}>{children}</button>;
 }
 
-function SheetToolbar({ detail, busy, generatedCount, onDisplayDateChange, onAdd, onClone, onRefresh, onResetRefresh, onRender, onCsv, onZip, onDelete }: {
+function SheetToolbar({ detail, busy, generatedCount, onDisplayDateChange, onAdd, onClone, onRefresh, onResetRefresh, onRender, onCopy, onCsv, onZip, onDelete }: {
   detail: SheetDetail; busy: string | null; generatedCount: number;
-  onDisplayDateChange: (value: string) => void; onAdd: () => void; onClone: () => void; onRefresh: () => void; onResetRefresh: () => void; onRender: () => void; onCsv: () => void; onZip: () => void; onDelete: () => void;
+  onDisplayDateChange: (value: string) => void; onAdd: () => void; onClone: () => void; onRefresh: () => void; onResetRefresh: () => void; onRender: () => void; onCopy?: () => void; onCsv: () => void; onZip: () => void; onDelete: () => void;
 }) {
   const rendering = detail.sheet.status === 'rendering';
   return <section className="rounded-2xl border border-border-card bg-card-bg p-4 sm:p-6"><div className="flex flex-col gap-4 xl:flex-row xl:items-start xl:justify-between">
     <div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><h2 className="truncate text-2xl font-bold">{detail.sheet.name}</h2><span className={`rounded-full px-2.5 py-1 text-[10px] font-bold ${rendering ? 'bg-blue-100 text-blue-700' : detail.sheet.status === 'ready' ? 'bg-green-100 text-green-700' : detail.sheet.status === 'failed' ? 'bg-red-100 text-red-700' : 'bg-warm-100 text-warm-700'}`}>{statusLabel(detail.sheet.status)}</span></div><p className="mt-1 text-xs text-text-secondary">{detail.sheet.franchise} · {detail.sheet.product_type.toUpperCase()} · {detail.sheet.kind === 'store' ? '店頭用' : '郵送用'} · {detail.items.length}件</p><div className="mt-3 flex flex-wrap items-end gap-3"><label className="text-xs font-bold"><span className="mb-1 block text-text-secondary">表の日付</span><input aria-label="表の日付" type="date" value={detail.sheet.display_date} disabled={rendering || busy === 'display-date'} onChange={(event) => onDisplayDateChange(event.target.value)} className="rounded-lg border border-border-card bg-white px-3 py-2 font-normal disabled:opacity-50" /></label><p className="pb-2 text-[11px] text-text-secondary">作成日時 {formatCreatedAt(detail.sheet.created_at)}<br />価格基準日 {detail.sheet.price_business_date}</p></div>{detail.sheet.error_message && <p className="mt-2 text-xs text-red-700">{detail.sheet.error_message}</p>}</div>
-    <div className="flex flex-wrap gap-2"><button type="button" onClick={onAdd} disabled={rendering} className="rounded-full bg-text-primary px-4 py-2 text-xs font-bold text-white disabled:opacity-40">＋ 商品追加</button><button type="button" onClick={onRender} disabled={rendering || detail.items.length === 0 || busy === 'render'} className="rounded-full bg-accent px-4 py-2 text-xs font-bold text-white disabled:opacity-40">{rendering ? '生成中...' : '画像を生成'}</button><ActionMenu label="その他"><button type="button" disabled={rendering} onClick={onRefresh}>手修正を維持して最新の{detail.sheet.catalog_source === 'shinsoku' ? '東京比較価格' : detail.sheet.catalog_source === 'kaitori_checker' ? '買取チェッカー価格' : '取得価格'}へ更新</button><button type="button" disabled={rendering} onClick={onResetRefresh}>手修正も最新の{detail.sheet.catalog_source === 'shinsoku' ? '東京比較価格' : detail.sheet.catalog_source === 'kaitori_checker' ? '買取チェッカー価格' : '取得価格'}へ戻す</button><button type="button" onClick={onClone}>この表を複製</button><button type="button" onClick={onCsv}>商品明細CSV</button><button type="button" onClick={onZip} disabled={generatedCount === 0}>生成画像をZIP保存</button><button type="button" disabled={rendering} onClick={onDelete} className="!text-red-700">表を削除</button></ActionMenu></div>
+    <div className="flex flex-wrap gap-2"><button type="button" onClick={onAdd} disabled={rendering} className="rounded-full bg-text-primary px-4 py-2 text-xs font-bold text-white disabled:opacity-40">＋ 商品追加</button><button type="button" onClick={onRender} disabled={rendering || detail.items.length === 0 || busy === 'render'} className="rounded-full bg-accent px-4 py-2 text-xs font-bold text-white disabled:opacity-40">{rendering ? '生成中...' : '画像を生成'}</button>
+      {onCopy && <button type="button" onClick={onCopy} disabled={!detail.items.length} className="rounded-full border border-border-card bg-white px-4 py-2 text-xs font-bold disabled:opacity-40">一覧コピー</button>}
+      <ActionMenu label="その他"><button type="button" disabled={rendering} onClick={onRefresh}>手修正を維持して最新の{detail.sheet.catalog_source === 'shinsoku' ? '東京比較価格' : detail.sheet.catalog_source === 'kaitori_checker' ? '買取チェッカー価格' : '取得価格'}へ更新</button><button type="button" disabled={rendering} onClick={onResetRefresh}>手修正も最新の{detail.sheet.catalog_source === 'shinsoku' ? '東京比較価格' : detail.sheet.catalog_source === 'kaitori_checker' ? '買取チェッカー価格' : '取得価格'}へ戻す</button><button type="button" onClick={onClone}>この表を複製</button><button type="button" onClick={onCsv}>商品明細CSV</button><button type="button" onClick={onZip} disabled={generatedCount === 0}>生成画像をZIP保存</button><button type="button" disabled={rendering} onClick={onDelete} className="!text-red-700">表を削除</button></ActionMenu></div>
   </div></section>;
 }
 

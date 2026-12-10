@@ -4,6 +4,7 @@ import Image from 'next/image';
 import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
 import { downloadImagesAsZip } from '@/lib/download-images';
+import { copyCustomGalleryList } from '@/lib/custom-buyback-list';
 import { safeDownloadName } from '@/app/custom-buyback/custom-buyback-state';
 import { groupCustomGalleryEntries, type CustomGalleryEntry } from './custom-gallery-state';
 
@@ -15,11 +16,13 @@ const FRANCHISE_JA: Record<string, string> = {
 
 function imageLoader({ src }: { src: string }) { return src; }
 
-export function CustomGalleryClient() {
+export function CustomGalleryClient({ enableListCopy }: { enableListCopy: boolean }) {
   const [entries, setEntries] = useState<CustomGalleryEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [downloading, setDownloading] = useState<string | null>(null);
+  const [copying, setCopying] = useState<string | null>(null);
+  const [copyNotice, setCopyNotice] = useState<{ id: string; message: string; error?: boolean } | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -35,6 +38,21 @@ export function CustomGalleryClient() {
   }, []);
 
   const groups = useMemo(() => groupCustomGalleryEntries(entries), [entries]);
+
+  async function copy(entry: CustomGalleryEntry) {
+    setCopying(entry.sheet.id);
+    setCopyNotice(null);
+    try {
+      const count = await copyCustomGalleryList(entry);
+      setCopyNotice({ id: entry.sheet.id, message: `${count}件をコピーしました` });
+    } catch (reason) {
+      const message = reason instanceof Error && !(reason instanceof DOMException) ? reason.message
+        : '一覧をコピーできませんでした。クリップボードへのアクセスを許可して、もう一度お試しください。';
+      setCopyNotice({ id: entry.sheet.id, message, error: true });
+    } finally {
+      setCopying(null);
+    }
+  }
 
   async function download(entry: CustomGalleryEntry) {
     if (entry.pages.length === 0) return;
@@ -63,7 +81,12 @@ export function CustomGalleryClient() {
           <p className="text-xs text-text-secondary">{FRANCHISE_JA[entry.sheet.franchise] ?? entry.sheet.franchise} · {entry.sheet.product_type.toUpperCase()} · {entry.sheet.kind === 'store' ? '店頭用' : '郵送用'}</p>
           <p className="mt-1 text-xs text-text-secondary">{entry.pages.length}ページ · 価格基準日 {entry.sheet.price_business_date}</p>
           <p className="mt-1 text-[10px] text-text-secondary">作成日時 {formatCreatedAt(entry.sheet.created_at)}</p>
-          <div className="mt-4 flex gap-2"><Link href={`/custom-buyback?sheet=${encodeURIComponent(entry.sheet.id)}`} className="flex-1 rounded-xl bg-text-primary px-4 py-2.5 text-center text-xs font-bold text-white">この表を開く</Link><button type="button" disabled={entry.pages.length === 0 || downloading === entry.sheet.id} onClick={() => void download(entry)} className="rounded-xl border border-border-card bg-white px-4 py-2.5 text-xs font-bold disabled:opacity-40">{downloading === entry.sheet.id ? '保存中...' : 'ZIP保存'}</button></div>
+          <div className="mt-4 flex flex-wrap gap-2">
+            <Link href={`/custom-buyback?sheet=${encodeURIComponent(entry.sheet.id)}`} className="flex-1 rounded-xl bg-text-primary px-4 py-2.5 text-center text-xs font-bold text-white">この表を開く</Link>
+            {enableListCopy && <button type="button" disabled={!entry.pages.length || copying !== null || entry.sheet.status === 'rendering'} onClick={() => void copy(entry)} className="rounded-xl border border-border-card bg-white px-4 py-2.5 text-xs font-bold disabled:opacity-40">{copying === entry.sheet.id ? 'コピー中...' : '一覧コピー'}</button>}
+            <button type="button" disabled={entry.pages.length === 0 || downloading === entry.sheet.id} onClick={() => void download(entry)} className="rounded-xl border border-border-card bg-white px-4 py-2.5 text-xs font-bold disabled:opacity-40">{downloading === entry.sheet.id ? '保存中...' : 'ZIP保存'}</button>
+          </div>
+          {copyNotice?.id === entry.sheet.id && <p role={copyNotice.error ? 'alert' : 'status'} className={`mt-2 text-xs ${copyNotice.error ? 'text-red-700' : 'text-green-700'}`}>{copyNotice.message}</p>}
         </div>
       </article>;
     })}</div>

@@ -14,10 +14,32 @@ import {
   parseCustomBuybackCreate,
   parseCustomBuybackPricePatch,
   parseCustomBuybackSheetPatch,
+  publishedCustomBuybackList,
   usesKaitoriChecker,
 } from '../routes/custom-buyback.js';
 
 const originalToken = process.env.ORDER_LIST_IMPORT_API_TOKEN;
+
+test('gallery copy follows the generated page slots and original prices', () => {
+  const pages = [
+    { id: 'p1', page_index: 0, image_url: 'first.png', status: 'generated' as const, rendered_revision: 4, item_ids: ['b', 'a'] },
+    { id: 'p3', page_index: 2, image_url: 'third.png', status: 'generated' as const, rendered_revision: 4, item_ids: ['c'] },
+  ];
+  const log = ['a', 'b', 'c'].map((id, index) => ({ item_id: id, card_name: id, list_no: null, final_price_high: 1000 + index }));
+  assert.deepEqual(publishedCustomBuybackList(4, pages, log), {
+    pages: [{ id: 'p1', image_url: 'first.png' }, { id: 'p3', image_url: 'third.png' }],
+    items: [
+      { card_name: 'b', list_no: null, final_price_high: 1001 },
+      { card_name: 'a', list_no: null, final_price_high: 1000 },
+      { card_name: 'c', list_no: null, final_price_high: 1002 },
+    ],
+  });
+  assert.equal(publishedCustomBuybackList(5, pages, log), null);
+  assert.equal(publishedCustomBuybackList(4, pages, []), null);
+  assert.equal(publishedCustomBuybackList(4, [pages[0]], log), null);
+  assert.equal(publishedCustomBuybackList(4, [pages[0], { ...pages[1], item_ids: ['b'] }], log), null);
+  assert.equal(publishedCustomBuybackList(4, [pages[0], { ...pages[1], status: 'failed' }], log), null);
+});
 
 test('Tokyo catalog carries only the already discounted Shinsoku price and stable item ID', () => {
   const psa = mapTokyoCatalogCard({ snapshot_id: 'snapshot', id: 'shinsoku-123', franchise: 'Pokemon',
