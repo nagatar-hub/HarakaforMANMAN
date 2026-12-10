@@ -8,6 +8,7 @@ const mockCatalogPublish: jest.Mock = jest.fn(async () => ({ revision: 1, count:
 const mockPostalFetch: jest.Mock = jest.fn();
 let mockDb: unknown;
 let mockDisabled = false;
+jest.mock('../jobs/generate-store-pickup', () => ({ generateStorePickup: jest.fn() }));
 let mockBoxPriceLowEnabled = false;
 jest.mock('../lib/supabase', () => ({ createSupabaseClientFromSecrets: async () => mockDb }));
 jest.mock('../lib/auth', () => ({ getAccessToken: async () => 'test', getBuybackSheetAccessToken: async () => 'test' }));
@@ -77,6 +78,7 @@ test.each([
         continue;
       }
       await runRegeneratePage();
+      expect(require('../jobs/generate-store-pickup').generateStorePickup).toHaveBeenCalledTimes(legacy ? 0 : 1);
       expect(mockLoadPrices).toHaveBeenCalledTimes(legacy ? 1 : 0);
       expect(mockApplyPrices).toHaveBeenCalledTimes(legacy ? 1 : 0);
       expect(mockLoadSettings).toHaveBeenCalledTimes(1);

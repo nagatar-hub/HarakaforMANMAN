@@ -10,6 +10,7 @@ let mockBackground: Buffer;
 let mockSheetDisabled = false;
 let mockBoxPriceLowEnabled = false;
 let mockPostalSnapshot: any;
+jest.mock('../jobs/generate-store-pickup', () => ({ generateStorePickup: jest.fn() }));
 jest.mock('../lib/supabase', () => ({ createSupabaseClientFromSecrets: async () => mockDb }));
 jest.mock('../lib/auth', () => ({ getAccessToken: jest.fn(async () => 'local-only'), getBuybackSheetAccessToken: jest.fn() }));
 jest.mock('../lib/pricing-settings', () => ({ loadStorePricingSettings: jest.fn(async () => normalizeStorePricingSettings({
@@ -247,6 +248,16 @@ test.each([
     expect(storePages.every(page => page.status === 'generated' && page.run_id === runId)).toBe(true);
     expect(storePages.flatMap(page => page.card_ids).sort()).toEqual(prepared.map(card => card.id).sort());
     if (tokyo) {
+      expect(require('../jobs/generate-store-pickup').generateStorePickup).toHaveBeenCalledWith(runId,
+        expect.objectContaining({ cardImages: expect.any(Map), rarityIcons: expect.any(Map) }));
+      for (const page of storePages) {
+        expect(page.tokyo_store_rendered.displayDate).toBe('2026-09-07');
+        for (const id of page.card_ids) {
+          const item = prepared.find(card => card.id === id)!;
+          const low = item.grade === '未開封BOX' && boxPriceLowEnabled ? item.price_low : null;
+          expect(page.tokyo_store_rendered.cards[id]).toEqual({ high: item.price_high, low });
+        }
+      }
       expect(postalPages).toHaveLength(FRANCHISES.length);
       expect(postalPages.every(page => page.status === 'generated' && page.peleka_snapshot?.fingerprint === 'a'.repeat(32))).toBe(true);
       expect(postalPages.flatMap(page => page.card_ids).sort()).toEqual(prepared.filter(card => card.grade === 'PSA10').map(card => card.id).sort());

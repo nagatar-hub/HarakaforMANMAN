@@ -268,6 +268,7 @@ galleryRoutes.get('/gallery/pages/:pageId', async (c) => {
     .single();
 
   if (pageErr || !page) return c.json({ error: 'Page not found' }, 404);
+  delete page.tokyo_store_rendered;
   (page as Record<string, unknown>).can_refresh_peleka_postal = ownership.postalRefreshAvailable;
 
   // card_ids の順序を保持してカード取得

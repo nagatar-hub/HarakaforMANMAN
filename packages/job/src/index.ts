@@ -1,6 +1,7 @@
 import { createSupabaseClientFromSecrets } from './lib/supabase.js';
 import { runSync } from './jobs/sync.js';
 import { runGenerate } from './jobs/generate.js';
+import { generateStorePickup } from './jobs/generate-store-pickup.js';
 import { runGeneratePelekaPostal } from './jobs/generate-peleka-postal.js';
 import { runRefreshPelekaPostal } from './jobs/refresh-peleka-postal.js';
 import { runRegeneratePage } from './jobs/regenerate-page.js';
@@ -26,6 +27,9 @@ async function main() {
         break;
       case 'generate':
         await runGenerate();
+        break;
+      case 'generate-store-pickup':
+        await generateStorePickup(process.env.RUN_ID, { localOutput: process.env.STORE_PICKUP_OUTPUT_DIR });
         break;
       case 'generate-peleka-postal':
         await runGeneratePelekaPostal();
@@ -65,7 +69,7 @@ async function main() {
   } catch (error) {
     console.error(`[Haraka Job] ${jobName} failed:`, error);
     try {
-      await sendDiscordNotification({
+      if (!(jobName === 'generate-store-pickup' && process.env.STORE_PICKUP_OUTPUT_DIR)) await sendDiscordNotification({
         title: `🔴 ジョブ異常終了: ${jobName}`,
         description: error instanceof Error ? error.message : String(error),
         color: COLOR.ERROR,

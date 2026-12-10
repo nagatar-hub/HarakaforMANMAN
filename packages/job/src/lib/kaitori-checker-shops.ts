@@ -21,7 +21,7 @@ const id = (value: unknown): number | null => {
 };
 
 /** The shop endpoint uses Japan local timestamps without a timezone. */
-function updatedAt(value: unknown): string | null {
+export function checkerShopTimestamp(value: unknown): string | null {
   const raw = text(value);
   if (!raw) return null;
   const timestamp = Date.parse(/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(raw)
@@ -71,7 +71,7 @@ export function parseCheckerShop(value: unknown, shopId: number, conditionIds: r
     products.set(productId, product);
     const offer: CheckerOffer = { source_product_id: productId, shop_id: shopId, shop_name: text(value.name)!, condition_id: conditionId,
       edition_id: editionId, edition_name: text(row.edition_name), buy_price: price,
-      source_updated_at: updatedAt(row.price_updated_at) };
+      source_updated_at: checkerShopTimestamp(row.price_updated_at) };
     const key = `${productId}:${conditionId}:${editionId}`;
     const previousOffer = offers.get(key);
     if (previousOffer && JSON.stringify(previousOffer) !== JSON.stringify(offer)) {
@@ -84,7 +84,7 @@ export function parseCheckerShop(value: unknown, shopId: number, conditionIds: r
   return { products: [...products.values()].filter(row => !blocked.has(row.source_product_id)), offers: [...offers.values()].filter(row => !blocked.has(row.source_product_id)), receivedCount: value.products.length, shopName: text(value.name)! };
 }
 
-async function fetchShop(shopId: number, conditions: readonly number[], secret: string, report?: ReportIssue) {
+export async function fetchCheckerShopPayload(shopId: number, secret: string): Promise<unknown> {
   for (let attempt = 0; ; attempt++) {
     // A retry may cross the signing minute, so never reuse the previous signature.
     const bucket = Math.floor(Date.now() / 60_000).toString();
@@ -100,7 +100,7 @@ async function fetchShop(shopId: number, conditions: readonly number[], secret: 
       await new Promise(resolve => setTimeout(resolve, 1000 * 2 ** attempt));
       continue;
     }
-    if (response.ok) return parseCheckerShop(await response.json(), shopId, conditions, report);
+    if (response.ok) return response.json();
     if (attempt >= 2 || (response.status !== 429 && response.status < 500)) {
       throw new Error(`買取チェッカーの店舗価格取得失敗: shop=${shopId}, HTTP ${response.status}`);
     }
@@ -124,7 +124,8 @@ export async function fetchCheckerShops(shopIds: readonly number[], conditionIds
   // Three concurrent requests keep generation fast without bursting at every shop.
   for (let offset = 0; offset < shops.length; offset += 3) {
     const batch = shops.slice(offset, offset + 3);
-    const results = await Promise.allSettled(batch.map(shopId => fetchShop(shopId, conditions, secret, report)));
+    const results = await Promise.allSettled(batch.map(async shopId =>
+      parseCheckerShop(await fetchCheckerShopPayload(shopId, secret), shopId, conditions, report)));
     for (const [index, response] of results.entries()) {
       const shopId = batch[index];
       if (response.status === 'rejected') {

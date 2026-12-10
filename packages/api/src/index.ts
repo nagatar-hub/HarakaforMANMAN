@@ -4,6 +4,7 @@ import { serve } from '@hono/node-server';
 import { healthRoutes } from './routes/health.js';
 import { ruleRoutes } from './routes/rules.js';
 import { galleryRoutes } from './routes/gallery.js';
+import { storePickupRoutes } from './routes/store-pickups.js';
 import { runRoutes } from './routes/runs.js';
 import { cardRoutes } from './routes/cards.js';
 import { dbCardRoutes } from './routes/db-cards.js';
@@ -73,6 +74,7 @@ app.use('*', async (c, next) => {
 app.route('/api', healthRoutes);
 app.route('/api', ruleRoutes);
 app.route('/api', galleryRoutes);
+app.route('/api', storePickupRoutes);
 app.route('/api', runRoutes);
 app.route('/api', cardRoutes);
 app.route('/api', dbCardRoutes);

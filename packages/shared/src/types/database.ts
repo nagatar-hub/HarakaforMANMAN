@@ -450,6 +450,11 @@ export type GeneratedPageRow = {
   kind: 'postal' | 'store';
   display_name: string | null;
   peleka_snapshot?: Record<string, unknown> | null;
+  tokyo_store_rendered?: {
+    displayDate: string;
+    boxPriceLowEnabled: boolean;
+    cards: Record<string, { high: number; low: number | null }>;
+  } | null;
   created_at: string;
 };
 
@@ -733,6 +738,14 @@ export type Database = {
           peleka_snapshot?: Record<string, unknown> | null;
         };
         Update: Partial<Omit<GeneratedPageRow, 'id' | 'created_at'>>;
+        Relationships: [];
+      };
+      tokyo_store_pickup_edition: {
+        Row: { id: string; store: string; run_id: string; business_date: string; checked_at: string;
+          published_at: string; manifest: Record<string, unknown>; reference_prices: Record<string, unknown> };
+        Insert: { id: string; run_id: string; business_date: string; checked_at: string;
+          manifest: Record<string, unknown>; reference_prices: Record<string, unknown> };
+        Update: never;
         Relationships: [];
       };
       layout_template: {

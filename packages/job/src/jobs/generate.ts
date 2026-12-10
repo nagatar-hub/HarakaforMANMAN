@@ -35,6 +35,10 @@ import { publishCurrentTokyoPelekaCatalog } from '../lib/peleka-catalog.js';
 import { assertTokyoPelekaPostalUnchanged, fetchTokyoPelekaPostalSnapshot } from '../lib/peleka-postal.js';
 import { renderTokyoPelekaPostalPages } from '../lib/tokyo-peleka-postal-render.js';
 import { publishTokyoPostalSheet } from '../lib/tokyo-postal-sheet.js';
+import { recordTokyoStorePrices } from '../lib/tokyo-store-rendered.js';
+import { prepareTokyoRenderableCards } from '../lib/tokyo-renderable-cards.js';
+import { generateStorePickup } from './generate-store-pickup.js';
+export { prepareTokyoRenderableCards } from '../lib/tokyo-renderable-cards.js';
 import { loadStorePricingSettings } from '../lib/pricing-settings.js';
 import { applyCurrentShinsokuBoxPrices, loadShinsokuBoxPriceMap } from '../lib/shinsoku-box-price-source.js';
 import { isBoxRow } from '../lib/box-row.js';
@@ -134,27 +138,6 @@ export function planTokyoGalleryPages(cards: PreparedCardRow[], layouts: LayoutT
       .sort((a, b) => b.priority - a.priority || a.id.localeCompare(b.id));
     return planPages(group, scopedRules, candidates, true);
   });
-}
-
-/** Plan Tokyo pages only after the actual images can be decoded; reuse those bytes when rendering. */
-export async function prepareTokyoRenderableCards(cards: PreparedCardRow[]) {
-  const downloaded = await downloadImagesWithConcurrency('', cards.map(card => card.image_url || card.alt_image_url || null), 8);
-  const buffers = new Map<string, Buffer>();
-  for (let i = 0; i < cards.length; i++) {
-    const card = cards[i];
-    let bytes = downloaded[i];
-    const usable = async (value: Buffer | null) => {
-      if (!value) return false;
-      try { await sharp(value, { limitInputPixels: 25_000_000 }).stats(); return true; } catch { return false; }
-    };
-    if (!await usable(bytes)) {
-      bytes = card.image_url && card.alt_image_url
-        ? (await downloadImagesWithConcurrency('', [card.alt_image_url], 1))[0] : null;
-      if (!await usable(bytes)) continue;
-    }
-    buffers.set(card.id, bytes!);
-  }
-  return { cards: cards.filter(card => buffers.has(card.id)), buffers };
 }
 
 export async function loadAllTokyoPreparedCards(
@@ -739,12 +722,15 @@ export async function runGenerate() {
             .from('haraka-images')
             .getPublicUrl(storageKey);
 
-          await supabase.from('generated_page').update({
+          const { error: saveError } = await supabase.from('generated_page').update({
             status: 'generated',
             image_key: storageKey,
             image_url: publicUrl.publicUrl,
+            ...(tokyoSnapshot ? { tokyo_store_rendered: recordTokyoStorePrices(pageCards, displayDate, isBoxPage, boxPriceLowEnabled,
+              layout.rows.length * layoutTemplate!.grid_cols) } : {}),
             error_message: null,
           }).eq('id', generatedPage.id);
+          if (tokyoSnapshot && saveError) throw new Error('店頭画像の保存失敗: ' + saveError.message);
 
           console.log(`[generate]     → 生成完了: ${storageKey} (DL=${dlMs}ms, 合成=${composeMs}ms, 計=${Date.now() - tPage}ms)`);
         } catch (composeErr) {
@@ -886,7 +872,16 @@ export async function runGenerate() {
         console.error('[postal-sheet]', error);
       }
     }
-    const hasFailures = failedPages > 0 || sheetPublishFailed;
+    let pickupFailed = false;
+    if (tokyoSnapshot) {
+      try {
+        await generateStorePickup(run.id, { db: supabase, cardImages: tokyoImageBuffers, rarityIcons: rarityIconCache });
+      } catch (error) {
+        pickupFailed = true;
+        issues.report('エンジニア対応', '店頭ピックアップ', String(error));
+      }
+    }
+    const hasFailures = failedPages > 0 || sheetPublishFailed || pickupFailed;
 
     if (failedPages > 0) {
       console.warn(`[generate] ⚠️ 失敗ページ: ${failedPages}`);
@@ -895,6 +890,7 @@ export async function runGenerate() {
     const completionWarnings = [
       ...(failedPages > 0 ? [`${failedPages}ページが失敗`] : []),
       ...(sheetPublishFailed ? ['Google Sheet更新に失敗'] : []),
+      ...(pickupFailed ? ['店頭ピックアップ生成に失敗'] : []),
     ];
 
     // Discord 通知: 成功（失敗ありなら警告色）

@@ -5,3 +5,4 @@ export { resolveTemplate, extractVariableKeys } from './lib/template-resolver.js
 export { createSupabaseApiKeyFetch } from './lib/supabase-api-key-fetch.js';
 export * from './lib/custom-buyback.js';
 export * from './lib/shinsoku-postal.js';
+export { formatPickupCopy, type PickupCopyBlock } from './lib/pickup-copy.js';
