@@ -1,8 +1,11 @@
 import { createClient } from '@supabase/supabase-js';
+import { createHash } from 'node:crypto';
 import type { Database } from '@haraka/shared';
 import sharp from 'sharp';
 import { generateStorePickup } from '../jobs/generate-store-pickup.js';
 import * as market from '../lib/store-pickup-quotes.js';
+import * as videos from '../lib/store-pickup-video.js';
+import * as discord from '../lib/discord.js';
 
 jest.mock('../lib/store.js', () => ({ STORE_NAME: 'manman-akihabara' }));
 afterEach(() => jest.restoreAllMocks());
@@ -16,7 +19,7 @@ const layout = {
     priceBoxWidth: 100, priceBoxHeight: 35, dateX: 350, dateY: 300, rows: [{ cardY: 10, priceHighY: 130, priceLowY: 170 }] },
 };
 
-test.each(['publish', 'tie', 'source-changed', 'lost-insert-response'] as const)(
+test.each(['publish', 'tie', 'video-render-failed', 'video-upload-failed', 'source-changed', 'lost-insert-response'] as const)(
   '掲載版の作成から読戻し・清掃まで %s', async scenario => {
     const now = new Date().toISOString();
     const run = { id: 'run', store, started_at: now, order_list_import_id: 'list', tokyo_snapshot_id: 'snapshot' };
@@ -26,9 +29,13 @@ test.each(['publish', 'tie', 'source-changed', 'lost-insert-response'] as const)
         product: '77', price: reference, updatedAt: now, source: 'https://example.test/offer' },
     ] });
     const png = await sharp({ create: { width: 480, height: 360, channels: 3, background: '#efe9de' } }).png().toBuffer();
+    const mp4 = Buffer.from('video fixture');
+    const renderVideo = jest.spyOn(videos, 'renderStorePickupVideo').mockResolvedValue(mp4);
+    if (scenario === 'video-render-failed') renderVideo.mockRejectedValue(new Error('renderer exited'));
+    const notify = jest.spyOn(discord, 'sendDiscordNotification').mockResolvedValue(undefined);
     const uploaded: Buffer[] = [];
-    const removed: unknown[] = [];
-    const inserted: { manifest: { pages: { ids: string[]; file: string; lines: string[] }[] }; reference_prices: Record<string, {price: number}> }[] = [];
+    const removed: { prefixes: string[] }[] = [];
+    const inserted: { manifest: { pages: { ids: string[]; file: string; lines: string[]; videoFile?: string; videoCredit?: string }[] }; reference_prices: Record<string, {price: number}> }[] = [];
     let pageReads = 0;
     const boundary: typeof fetch = async (input, init) => {
       const request = new Request(input, init);
@@ -37,11 +44,15 @@ test.each(['publish', 'tie', 'source-changed', 'lost-insert-response'] as const)
       if (url.pathname.startsWith('/storage/v1/')) {
         if (request.method === 'GET') return new Response(new Uint8Array(png));
         if (request.method === 'DELETE') {
-          removed.push(await request.json());
+          removed.push(await request.json() as { prefixes: string[] });
           return Response.json([]);
         }
-        expect(url.pathname).toMatch(/\/stores\/manman-akihabara\/store-pickups\/[\da-f-]+\/0\.png$/u);
+        expect(url.pathname).toMatch(/\/stores\/manman-akihabara\/store-pickups\/[\da-f-]+\/0\.(png|mp4)$/u);
+        expect(request.headers.get('content-type')).toBe(url.pathname.endsWith('.mp4') ? 'video/mp4' : 'image/png');
         uploaded.push(Buffer.from(await request.arrayBuffer()));
+        if (url.pathname.endsWith('.mp4') && scenario === 'video-upload-failed') {
+          return Response.json({ message: 'upload failed' }, { status: 400 });
+        }
         return Response.json({ Key: url.pathname });
       }
       switch (table) {
@@ -78,7 +89,8 @@ test.each(['publish', 'tie', 'source-changed', 'lost-insert-response'] as const)
       }
     };
     const db = createClient<Database>('https://example.test', 'test-key', { global: { fetch: boundary } });
-    const job = generateStorePickup(run.id, { db, cardImages: new Map([['card', png]]) });
+    const cardImages = new Map([['card', png], ['unselected', png]]);
+    const job = generateStorePickup(run.id, { db, cardImages });
     if (scenario === 'source-changed' || scenario === 'lost-insert-response') {
       await expect(job).rejects.toBeDefined();
     } else {
@@ -86,10 +98,12 @@ test.each(['publish', 'tie', 'source-changed', 'lost-insert-response'] as const)
     }
     if (scenario === 'source-changed') {
       expect(inserted).toHaveLength(0);
-      expect(removed).toHaveLength(1);
+      expect(removed.flatMap(body => body.prefixes.map(p => p.split('/').pop()))).toEqual(['0.png','0.mp4']);
     } else {
       expect(inserted).toHaveLength(1);
-      expect(removed).toHaveLength(0);
+      const failedVideo = scenario === 'video-render-failed' || scenario === 'video-upload-failed';
+      expect(removed.flatMap(body => body.prefixes.map(p => p.split('/').pop())))
+        .toEqual(scenario === 'video-upload-failed' ? ['0.mp4'] : []);
       const pages = inserted[0].manifest.pages;
       if (scenario === 'tie') {
         expect(pages).toEqual([]);
@@ -98,10 +112,25 @@ test.each(['publish', 'tie', 'source-changed', 'lost-insert-response'] as const)
         expect(pages[0].ids).toEqual(['card']);
         expect(pages[0].lines[0]).toContain('￥50,000');
         expect(inserted[0].reference_prices.card.price).toBe(50000);
+        if (failedVideo) {
+          expect(pages[0]).not.toHaveProperty('videoFile');
+          expect(pages[0]).not.toHaveProperty('videoCredit');
+          expect(notify).toHaveBeenCalledWith(expect.objectContaining({ description: expect.stringContaining('動画生成・保存失敗') }));
+        } else {
+          const hash = createHash('sha256').update(mp4).digest('hex').slice(0, 16);
+          expect(pages[0].videoFile).toBe(pages[0].file.replace(/-[a-f0-9]{16}\.png$/, '-' + hash + '.mp4'));
+          expect(pages[0].videoCredit).toBe('BGM：Energy Drink／Reo');
+        }
       }
     }
-    expect(uploaded).toHaveLength(scenario === 'tie' ? 0 : 1);
+    expect(uploaded).toHaveLength(scenario === 'tie' ? 0 : scenario === 'video-render-failed' ? 1 : 2);
     if (uploaded.length) {
       expect(await sharp(uploaded[0]).metadata()).toMatchObject({ format: 'png', width: 480, height: 410 });
+      expect(renderVideo).toHaveBeenCalledWith({ sheet: uploaded[0], checkedAt: now, cardBack: undefined,
+        cards: [{ image: png, price: 50000, reference }] });
+      if (uploaded.length === 2) expect(uploaded[1]).toEqual(mp4);
+    } else {
+      expect(renderVideo).not.toHaveBeenCalled();
     }
+    expect([...cardImages.keys()]).toEqual(scenario === 'tie' ? [] : ['card']);
   });

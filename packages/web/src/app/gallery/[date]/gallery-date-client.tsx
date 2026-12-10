@@ -344,7 +344,7 @@ export default function GalleryDateClient({ date, enableStorePickups }: { date: 
             className="rounded-full border border-border-card px-4 py-2 text-sm font-semibold hover:bg-warm-100">
             {pickupOnly ? '店頭表をすべて見る' : '店頭ピックアップだけを見る'}
           </button>
-          {latestPickupPages[0]?.pickup && <a href={latestPickupPages[0].pickup.editionUrl + '/pickup.zip'} download
+          {latestPickupPages[0]?.pickup && <a href={latestPickupPages[0].pickup.editionUrl + '/pickup.zip?media=all'} download
             className="rounded-full border border-border-card px-4 py-2 text-sm font-semibold hover:bg-warm-100">
             ピックアップを一括ダウンロード
           </a>}

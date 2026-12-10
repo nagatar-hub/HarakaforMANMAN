@@ -6,6 +6,7 @@ import { downloadTemplateAsset } from './asset-storage.js';
 import { formatGenerationDate, parseBusinessDate } from './generation-date.js';
 import { composePage } from './image-composer.js';
 import { pickupCopyLine, type PickupPlan } from './store-market-pickup.js';
+import { renderStorePickupVideo } from './store-pickup-video.js';
 import { prepareTokyoRenderableCards } from './tokyo-renderable-cards.js';
 
 async function addPickupBanners(image: Buffer) {
@@ -72,7 +73,13 @@ export async function createPickupRenderer(db: SupabaseClient<Database>, cachedI
     const digest = createHash('sha256').update(image).digest('hex').slice(0, 16);
     const category = plan.category.replace(/[^\p{L}\p{N}ー・_-]/gu, '_');
     const file = [String(index + 1).padStart(2, '0'), FRANCHISE_STORAGE_SLUG[plan.franchise], category, digest].join('-') + '.png';
-    return { image, page: { franchise: plan.franchise, grade: plan.grade, category: plan.category, pageTitle: plan.pageTitle,
+    const renderVideo = () => renderStorePickupVideo({
+      sheet: image,
+      cards: plan.items.map(({ card, price, reference }) => ({ image: images.get(card.id)!, price, reference })),
+      cardBack: plan.franchise === 'Pokemon' ? undefined : back,
+      checkedAt,
+    });
+    return { image, renderVideo, page: { franchise: plan.franchise, grade: plan.grade, category: plan.category, pageTitle: plan.pageTitle,
       checkedAt, heading: FRANCHISE_JA[plan.franchise] + '｜' + plan.category, file, ids: cards.map(c => c.id),
       lines: plan.items.map(pickupCopyLine) } };
   }

@@ -33,9 +33,9 @@ FROM node:22-slim AS production
 ENV NODE_ENV=production
 WORKDIR /app
 
-# CJK フォント（日本語テキスト描画に必要）
+# Tokyo pickup MP4s use Noto CJK, Pillow/NumPy and FFmpeg (H.264/AAC).
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    fontconfig fonts-noto-cjk \
+    fontconfig fonts-noto-cjk ffmpeg python3-pil python3-numpy \
   && fc-cache -fv \
   && rm -rf /var/lib/apt/lists/*
 
@@ -56,6 +56,7 @@ RUN npm ci --omit=dev --workspace=packages/shared --workspace=packages/job
 # so copying the dist directory here is all that is needed.
 COPY --from=builder /app/packages/shared/dist ./packages/shared/dist
 COPY --from=builder /app/packages/job/dist    ./packages/job/dist
+COPY --from=builder /app/packages/job/assets  ./packages/job/assets
 
 # Use a non-root user for security
 RUN groupadd --system --gid 1001 nodejs && \
