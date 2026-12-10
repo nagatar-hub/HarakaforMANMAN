@@ -8,7 +8,7 @@ import { jstDay } from '../lib/generation-date.js';
 import { highestReference, pickupCategory, planStorePickup, referenceNote, type PickupOffer } from '../lib/store-market-pickup.js';
 import { fetchStorePickupQuotes, indexStoreQuotes } from '../lib/store-pickup-quotes.js';
 import { createPickupRenderer } from '../lib/store-pickup-renderer.js';
-import { PICKUP_VIDEO_CREDIT } from '../lib/store-pickup-video.js';
+import { MIN_PICKUP_VIDEO_CARDS, PICKUP_VIDEO_CREDIT } from '../lib/store-pickup-video.js';
 import { RunIssues } from '../lib/run-issues.js';
 import { createSupabaseClientFromSecrets } from '../lib/supabase.js';
 import { readPublishedTokyoStorePrices } from '../lib/tokyo-store-rendered.js';
@@ -160,18 +160,20 @@ export async function generateStorePickup(runId: string | undefined, options: {
       for (const [index, plan] of planStorePickup(matched, renderer.layouts).entries()) {
         const { image, page, renderVideo } = await renderer.render(plan, index, publication.sourceDate, checkedAt);
         await saveMedia(index, page.file, image, 'image/png');
-        const stagedBeforeVideo = staged.length;
         let video: { videoFile: string; videoCredit: string } | undefined;
-        try {
-          const mp4 = await renderVideo();
-          const digest = createHash('sha256').update(mp4).digest('hex').slice(0, 16);
-          const videoFile = page.file.replace(/-[\da-f]{16}\.png$/, '-' + digest + '.mp4');
-          await saveMedia(index, videoFile, mp4, 'video/mp4');
-          video = { videoFile, videoCredit: PICKUP_VIDEO_CREDIT };
-        } catch (error) {
-          // An interrupted upload can leave a blob even when Storage returned an error.
-          await discardUnpublishedMedia(db, editionId, staged.slice(stagedBeforeVideo));
-          issues.report('エンジニア対応', page.franchise + ' ' + page.pageTitle, '動画生成・保存失敗: ' + String(error));
+        if (page.ids.length >= MIN_PICKUP_VIDEO_CARDS) {
+          const stagedBeforeVideo = staged.length;
+          try {
+            const mp4 = await renderVideo();
+            const digest = createHash('sha256').update(mp4).digest('hex').slice(0, 16);
+            const videoFile = page.file.replace(/-[\da-f]{16}\.png$/, '-' + digest + '.mp4');
+            await saveMedia(index, videoFile, mp4, 'video/mp4');
+            video = { videoFile, videoCredit: PICKUP_VIDEO_CREDIT };
+          } catch (error) {
+            // An interrupted upload can leave a blob even when Storage returned an error.
+            await discardUnpublishedMedia(db, editionId, staged.slice(stagedBeforeVideo));
+            issues.report('エンジニア対応', page.franchise + ' ' + page.pageTitle, '動画生成・保存失敗: ' + String(error));
+          }
         }
         pages.push({ ...page, ...video });
       }

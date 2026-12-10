@@ -7,6 +7,7 @@ import { promisify } from 'node:util';
 const run = promisify(execFile);
 const renderer = resolve(__dirname, '../../assets/store-pickup-video/render.py');
 export const PICKUP_VIDEO_CREDIT = 'BGM：Energy Drink／Reo';
+export const MIN_PICKUP_VIDEO_CARDS = 3;
 
 type VideoInput = {
   sheet: Buffer;

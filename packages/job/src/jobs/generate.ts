@@ -38,6 +38,7 @@ import { publishTokyoPostalSheet } from '../lib/tokyo-postal-sheet.js';
 import { recordTokyoStorePrices } from '../lib/tokyo-store-rendered.js';
 import { prepareTokyoRenderableCards } from '../lib/tokyo-renderable-cards.js';
 import { generateStorePickup } from './generate-store-pickup.js';
+import { MIN_PICKUP_VIDEO_CARDS } from '../lib/store-pickup-video.js';
 export { prepareTokyoRenderableCards } from '../lib/tokyo-renderable-cards.js';
 import { loadStorePricingSettings } from '../lib/pricing-settings.js';
 import { applyCurrentShinsokuBoxPrices, loadShinsokuBoxPriceMap } from '../lib/shinsoku-box-price-source.js';
@@ -877,7 +878,7 @@ export async function runGenerate() {
     if (tokyoSnapshot) {
       try {
         const edition = await generateStorePickup(run.id, { db: supabase, cardImages: tokyoImageBuffers, rarityIcons: rarityIconCache });
-        missingPickupVideos = edition?.pages.filter(page => !page.videoFile).length ?? 0;
+        missingPickupVideos = edition?.pages.filter(page => page.ids.length >= MIN_PICKUP_VIDEO_CARDS && !page.videoFile).length ?? 0;
       } catch (error) {
         pickupFailed = true;
         issues.report('エンジニア対応', '店頭ピックアップ', String(error));

@@ -368,8 +368,10 @@ def table_frame():
 def footnotes(img, alpha=1.0):
     layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(layer)
-    for y, line in [(1612, f"※1 買取チェッカー調べ（{CHECKED}時点）"), (1664, CREDIT)]:
-        d.text((44, y), line, font=font(32), anchor="lm",
+    # Align the last line with Oripark's footer (40, 1844 on a 1080 x 1920 frame).
+    last_line_y = H - 76
+    for y, line in [(last_line_y - 52, f"※1 買取チェッカー調べ（{CHECKED}時点）"), (last_line_y, CREDIT)]:
+        d.text((40, y), line, font=font(32), anchor="lm",
                fill=(235, 228, 214, int(255 * alpha)),
                stroke_width=3, stroke_fill=(5, 5, 8, int(255 * alpha)))
     return overlay(img, layer)

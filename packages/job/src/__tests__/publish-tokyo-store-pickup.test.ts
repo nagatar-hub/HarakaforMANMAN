@@ -13,21 +13,27 @@ afterEach(() => jest.restoreAllMocks());
 const store = 'manman-akihabara';
 const name = 'ピカチュウ';
 const layout = {
-  store, franchise: 'Pokemon', slug: 'psa_1', kind: 'store', is_active: true, total_slots: 1, grid_cols: 1,
+  store, franchise: 'Pokemon', slug: 'psa_4', kind: 'store', is_active: true, total_slots: 4, grid_cols: 4,
   template_storage_path: 'template.png', card_back_storage_path: 'back.png',
   layout_config: { startX: 10, priceStartX: 10, colWidth: 100, cardWidth: 90, cardHeight: 110,
     priceBoxWidth: 100, priceBoxHeight: 35, dateX: 350, dateY: 300, rows: [{ cardY: 10, priceHighY: 130, priceLowY: 170 }] },
 };
 
-test.each(['publish', 'tie', 'video-render-failed', 'video-upload-failed', 'source-changed', 'lost-insert-response'] as const)(
+test.each(['publish', 'one-card', 'two-cards', 'tie', 'video-render-failed', 'video-upload-failed', 'source-changed', 'lost-insert-response'] as const)(
   '掲載版の作成から読戻し・清掃まで %s', async scenario => {
     const now = new Date().toISOString();
     const run = { id: 'run', store, started_at: now, order_list_import_id: 'list', tokyo_snapshot_id: 'snapshot' };
     const reference = scenario === 'tie' ? 50000 : 42000;
-    jest.spyOn(market, 'fetchStorePickupQuotes').mockResolvedValue({ checkedAt: now, counts: [1], quotes: [
-      { franchise: 'Pokemon', grade: 'PSA10', name, number: '001/100', outlet: 'checker/11',
-        product: '77', price: reference, updatedAt: now, source: 'https://example.test/offer' },
-    ] });
+    const count = scenario === 'one-card' ? 1 : scenario === 'two-cards' ? 2 : 3;
+    const products = Array.from({ length: count }, (_, i) => ({
+      id: 'card' + i, name: name + (i + 1), number: '00' + (i + 1) + '/100',
+      product: 'product' + i, excel: 'excel' + i,
+    }));
+    const ids = products.map(p => p.id);
+    jest.spyOn(market, 'fetchStorePickupQuotes').mockResolvedValue({ checkedAt: now, counts: [count], quotes: products.map(p => ({
+      franchise: 'Pokemon', grade: 'PSA10', name: p.name, number: p.number, outlet: 'checker/11',
+      product: p.product, price: reference, updatedAt: now, source: 'https://example.test/offer',
+    })) });
     const png = await sharp({ create: { width: 480, height: 360, channels: 3, background: '#efe9de' } }).png().toBuffer();
     const mp4 = Buffer.from('video fixture');
     const renderVideo = jest.spyOn(videos, 'renderStorePickupVideo').mockResolvedValue(mp4);
@@ -69,14 +75,16 @@ test.each(['publish', 'tie', 'video-render-failed', 'video-upload-failed', 'sour
           expect(url.searchParams.get('kind')).toBe('eq.store');
           const changed = ++pageReads === 2 && scenario === 'source-changed';
           return Response.json([{ id: 'source', status: 'generated', page_label: name, image_key: changed ? 'changed.png' : 'page.png',
-            tokyo_store_rendered: { displayDate: '2026-12-09', boxPriceLowEnabled: false, cards: { card: { high: 50000, low: null } } } }]);
+            tokyo_store_rendered: { displayDate: '2026-12-09', boxPriceLowEnabled: false,
+              cards: Object.fromEntries(ids.map(id => [id, { high: 50000, low: null }])) } }]);
         }
-        case 'prepared_card': return Response.json([{ id: 'card', franchise: 'Pokemon', grade: 'PSA10', list_no: '001/100',
-          card_name: name, price_high: 99000, source_shinsoku_id: 'product' }]);
-        case 'tokyo_buyback_product': return Response.json([{ id: 'product', franchise: 'Pokemon', product_type: 'psa', origins: [{ source: 'kecak', id: 'excel' }] }]);
+        case 'prepared_card': return Response.json(products.map(p => ({ id: p.id, franchise: 'Pokemon', grade: 'PSA10',
+          list_no: p.number, card_name: p.name, price_high: 99000, source_shinsoku_id: p.product })));
+        case 'tokyo_buyback_product': return Response.json(products.map(p => ({ id: p.product, franchise: 'Pokemon',
+          product_type: 'psa', origins: [{ source: 'kecak', id: p.excel }] })));
         case 'order_list_item':
           expect(url.searchParams.get('import_id')).toBe('eq.list');
-          return Response.json([{ id: 'item', franchise: 'Pokemon', excel_product_id: 'excel', match_status: 'matched' }]);
+          return Response.json(products.map(p => ({ id: 'item-' + p.id, franchise: 'Pokemon', excel_product_id: p.excel, match_status: 'matched' })));
         case 'layout_template': return Response.json([layout]);
         case 'asset_profile': return Response.json([{ franchise: 'Pokemon', price_format: '￥{price}', font_family: 'Arial' }]);
         case 'tokyo_store_pickup_edition':
@@ -89,7 +97,7 @@ test.each(['publish', 'tie', 'video-render-failed', 'video-upload-failed', 'sour
       }
     };
     const db = createClient<Database>('https://example.test', 'test-key', { global: { fetch: boundary } });
-    const cardImages = new Map([['card', png], ['unselected', png]]);
+    const cardImages = new Map([...ids, 'unselected'].map(id => [id, png]));
     const job = generateStorePickup(run.id, { db, cardImages });
     if (scenario === 'source-changed' || scenario === 'lost-insert-response') {
       await expect(job).rejects.toBeDefined();
@@ -109,13 +117,14 @@ test.each(['publish', 'tie', 'video-render-failed', 'video-upload-failed', 'sour
         expect(pages).toEqual([]);
       } else {
         expect(pages).toHaveLength(1);
-        expect(pages[0].ids).toEqual(['card']);
+        expect(pages[0].ids).toEqual(ids);
         expect(pages[0].lines[0]).toContain('￥50,000');
-        expect(inserted[0].reference_prices.card.price).toBe(50000);
-        if (failedVideo) {
+        expect(inserted[0].reference_prices[ids[0]].price).toBe(50000);
+        if (failedVideo || count < 3) {
           expect(pages[0]).not.toHaveProperty('videoFile');
           expect(pages[0]).not.toHaveProperty('videoCredit');
-          expect(notify).toHaveBeenCalledWith(expect.objectContaining({ description: expect.stringContaining('動画生成・保存失敗') }));
+          if (failedVideo) expect(notify).toHaveBeenCalledWith(expect.objectContaining({ description: expect.stringContaining('動画生成・保存失敗') }));
+          else expect(notify).not.toHaveBeenCalled();
         } else {
           const hash = createHash('sha256').update(mp4).digest('hex').slice(0, 16);
           expect(pages[0].videoFile).toBe(pages[0].file.replace(/-[a-f0-9]{16}\.png$/, '-' + hash + '.mp4'));
@@ -123,14 +132,16 @@ test.each(['publish', 'tie', 'video-render-failed', 'video-upload-failed', 'sour
         }
       }
     }
-    expect(uploaded).toHaveLength(scenario === 'tie' ? 0 : scenario === 'video-render-failed' ? 1 : 2);
+    expect(uploaded).toHaveLength(scenario === 'tie' ? 0 : scenario === 'video-render-failed' || count < 3 ? 1 : 2);
     if (uploaded.length) {
       expect(await sharp(uploaded[0]).metadata()).toMatchObject({ format: 'png', width: 480, height: 410 });
+    }
+    if (uploaded.length && count >= 3) {
       expect(renderVideo).toHaveBeenCalledWith({ sheet: uploaded[0], checkedAt: now, cardBack: undefined,
-        cards: [{ image: png, price: 50000, reference }] });
+        cards: products.map(() => ({ image: png, price: 50000, reference })) });
       if (uploaded.length === 2) expect(uploaded[1]).toEqual(mp4);
     } else {
       expect(renderVideo).not.toHaveBeenCalled();
     }
-    expect([...cardImages.keys()]).toEqual(scenario === 'tie' ? [] : ['card']);
+    expect([...cardImages.keys()]).toEqual(scenario === 'tie' ? [] : ids);
   });
