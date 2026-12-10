@@ -47,6 +47,17 @@ test('fixture URL queries and free-form evidence prose are not copied', () => {
   expect(serialized).not.toMatch(/PRIVATE_TOKEN|private operator|private note|arbitrary_debug|signature|#private/);
 });
 
+test('repair replay retains the individual branch prices and only the quoted price fields', () => {
+  const quote = { shopId: 73, rawPrice: 18000, highRate: 0.1, highPrice: 16000, lowRate: 0.1, lowPrice: 16000 };
+  const original = input();
+  const products = original.products.map(product => ({
+    ...product, origins: [{ source: 'blue_rocket', shopQuotes: [{ ...quote, requestHeaders: 'private' }] }],
+  }));
+  const safe = sanitizeTokyoRepairInput('prepare', { ...original, products });
+  expect(safe.products).toMatchObject([{ origins: [{ shopQuotes: [quote] }] }]);
+  expect(JSON.stringify(safe)).not.toContain('requestHeaders');
+});
+
 test('capture uses private create-only upload with exact original-error hash', async () => {
   const fetchImpl = jest.fn(async () => new Response('{}', { status: 200 })) as unknown as typeof fetch;
   expect(await captureTokyoRepairFixture(capture(), { env, fetchImpl, tokenFetcher: async () => 'PRIVATE_TOKEN', now: new Date('2026-11-19T04:00:00Z') })).toBe('created');

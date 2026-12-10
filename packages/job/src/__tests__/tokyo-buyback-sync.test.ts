@@ -49,6 +49,23 @@ test('checker Blue Rocket BOX offers outside the Tokyo business date never enter
   expect(candidates.map(row => [row.source, row.sourcePrice])).toEqual([['blue_rocket', 9000]]);
 });
 
+test('branch quotes keep exact edition and condition and exclude stale or unsupported offers', () => {
+  const product = { source_product_id: 2, category: 'pokemon', name: 'テスト', full_name: null, model_number: '1/1' };
+  const offer = { source_product_id: 2, shop_id: 11, condition_id: 1, edition_id: 0,
+    buy_price: 10000, source_updated_at: OBSERVED_AT };
+  const rows = tokyoProductCandidates([], [product], [
+    { ...offer, shop_id: 73, buy_price: 18000, source_updated_at: '2026-09-06T05:00:00Z' },
+    { ...offer, shop_id: 73, edition_id: 2, buy_price: 24000 },
+    { ...offer, shop_id: 73, condition_id: 2, buy_price: 30000 },
+    { ...offer, shop_id: 51, buy_price: 16000 }, offer,
+  ], { businessDate: '2026-09-09', maxPriceAgeDays: 1 });
+  expect(rows.map(row => [row.id, row.shopQuotes])).toEqual([
+    ['2:1:2', [{ shopId: 73, rawPrice: 24000 }]],
+    ['2:2:0', [{ shopId: 73, rawPrice: 30000 }]],
+    ['2:1:0', [{ shopId: 11, rawPrice: 10000 }]],
+  ]);
+});
+
 test('a previous-day KECAK order list keeps its lineup row but never prices as today', () => {
   const rows = [{ id: 'k1', excel_product_id: 'k1', franchise: 'Pokemon', card_name: 'カイ', list_no: '236/172',
     grade: 'PSA10', match_status: 'matched', source_price: 130000 }];

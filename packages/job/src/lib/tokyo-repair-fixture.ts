@@ -85,7 +85,13 @@ function coverage(value: unknown): Row | undefined {
 const priceSources = (value: unknown): Row => Object.fromEntries(Object.entries(object(value)).map(([id, source]) =>
   [String(scalar(id)), pick(source, ['source', 'source_id', 'price'])]));
 const products = (value: unknown): Row[] => rows(value, row => ({ ...pick(row, productFields),
-  origins: rows(object(row).origins, origin => pick(origin, originFields)) }));
+  origins: rows(object(row).origins, origin => {
+    const saved = pick(origin, originFields);
+    const quotes = object(origin).shopQuotes;
+    if (quotes !== undefined) saved.shopQuotes = rows(quotes, quote =>
+      pick(quote, ['shopId', 'rawPrice', 'highRate', 'highPrice', 'lowRate', 'lowPrice']));
+    return saved;
+  }) }));
 
 function replayBaseline(value: unknown): Row {
   const baseline = object(value);
