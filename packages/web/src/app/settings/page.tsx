@@ -244,7 +244,7 @@ export default function SettingsPage() {
           {config?.store === 'manman-akihabara' && <section>
             <h2 className="text-lg font-bold text-text-primary mb-2">東京比較価格の店舗別減額率</h2>
             <p className="text-sm text-text-secondary mb-6">
-              各店舗の元価格に減額率と端数処理を適用し、最も高い金額を採用します。
+              各店舗の元価格を減額し、1,000円未満を切り捨ててから最高額を採用します。利益率で計算する対象のポケモンBOXも、最後に1,000円未満を切り捨てます。
             </p>
             <div className="space-y-5">
               {TOKYO_PRICE_SOURCES.map(source => <div key={source} className="grid gap-3 border-b border-border-card pb-5 last:border-b-0 sm:grid-cols-[1fr_140px] sm:items-end">
