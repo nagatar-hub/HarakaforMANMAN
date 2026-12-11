@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { COMPILATION_LEASE_MS, compilationInProgress } from '@haraka/shared';
+import { pickupVideoBytes, servePickupVideo, validVideoStorage, type VideoStorage } from '../lib/pickup-video-stream.js';
 import { executeCloudRunJob } from '../lib/cloud-run-jobs.js';
 import { isDefinitiveCloudRunJobRejection } from '../lib/cloud-run-errors.js';
 import { Hono } from 'hono';
@@ -131,7 +132,8 @@ storePickupRoutes.get('/gallery/store-pickups/:id/:file', async c => {
     (page.videoFile === undefined || (typeof page.videoFile === 'string' && /^[^/\\]+\.mp4$/u.test(page.videoFile)))
   )) return c.notFound();
   const bucket = db.storage.from('haraka-images');
-  const assets = pages.flatMap((page, index) => {
+  const urlFor = (path: string) => bucket.getPublicUrl(path).data.publicUrl;
+  const assets: { filename: string; path: string; storage?: VideoStorage }[] = pages.flatMap((page, index) => {
     const prefix = `stores/${tokyo}/store-pickups/${id}/${index}`;
     const image = { filename: page.file, path: prefix + '.png' };
     return page.videoFile ? [image, { filename: page.videoFile, path: prefix + '.mp4' }] : [image];
@@ -139,12 +141,15 @@ storePickupRoutes.get('/gallery/store-pickups/:id/:file', async c => {
   if (edition.tiktok) {
     for (const [name, pattern] of [[edition.tiktok.coverFile,/^tiktok-[a-f0-9]{16}\.png$/],[edition.tiktok.videoFile,/^tiktok-[a-f0-9]{16}\.mp4$/]] as const) {
       if (!pattern.test(name)) return c.notFound();
-      assets.push({filename:name,path:'stores/'+tokyo+'/store-pickups/'+id+'/'+name});
+      const storage = name === edition.tiktok.videoFile ? edition.tiktok.videoStorage : undefined;
+      if (storage !== undefined && !validVideoStorage(storage)) return c.notFound();
+      assets.push({filename:name,path:'stores/'+tokyo+'/store-pickups/'+id+'/'+name,storage});
     }
   }
   if (file !== 'pickup.zip') {
     const asset = assets.find(asset => asset.filename === file);
     if (!asset) return c.notFound();
+    if (asset.storage) return servePickupVideo(c.req.raw, file, asset.path, asset.storage, urlFor, c.req.query('download') === '1');
     const options = c.req.query('download') === '1' ? { download: file } : undefined;
     return c.redirect(bucket.getPublicUrl(asset.path, options).data.publicUrl);
   }
@@ -152,7 +157,11 @@ storePickupRoutes.get('/gallery/store-pickups/:id/:file', async c => {
   for (const asset of assets) {
     // Open each asset only when the ZIP stream reaches its entry.
     const bytes = async function* () {
-      const response = await fetch(bucket.getPublicUrl(asset.path).data.publicUrl, { signal: c.req.raw.signal });
+      if (asset.storage) {
+        yield* pickupVideoBytes(asset.path, asset.storage, urlFor, c.req.raw.signal);
+        return;
+      }
+      const response = await fetch(urlFor(asset.path), { signal: c.req.raw.signal });
       if (!response.ok || !response.body) throw Error(`買取表ファイルを取得できませんでした: ${asset.filename}`);
       yield* Readable.fromWeb(response.body as Parameters<typeof Readable.fromWeb>[0]);
     };
