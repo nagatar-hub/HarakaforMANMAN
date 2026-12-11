@@ -9,6 +9,10 @@ import { highestReference, pickupCategory, planStorePickup, referenceNote, type 
 import { fetchStorePickupQuotes, indexStoreQuotes } from '../lib/store-pickup-quotes.js';
 import { createPickupRenderer } from '../lib/store-pickup-renderer.js';
 import { MIN_PICKUP_VIDEO_CARDS, PICKUP_VIDEO_CREDIT } from '../lib/store-pickup-video.js';
+import { compilationFiles, encodePickupInputs, INPUT_BUCKET } from './render-pickup-compilation.js';
+import { fetchMetadataAccessToken, runCloudRunJob } from '../lib/cloud-run.js';
+import type { CompilationCard } from '../lib/store-pickup-video.js';
+import type { PickupCompilation } from '@haraka/shared';
 import { RunIssues } from '../lib/run-issues.js';
 import { createSupabaseClientFromSecrets } from '../lib/supabase.js';
 import { readPublishedTokyoStorePrices } from '../lib/tokyo-store-rendered.js';
@@ -133,6 +137,9 @@ export async function generateStorePickup(runId: string | undefined, options: {
   }
   const editionId = randomUUID();
   const staged: string[] = [];
+  const inputs: string[] = [];
+  let inputsComplete = true;
+  const localCards: CompilationCard[] = [];
   const note = referenceNote(checkedAt, publication.sourceDate);
   const destination = options.localOutput ? join(options.localOutput, date) : undefined;
   if (destination) await mkdir(destination, { recursive: true });
@@ -158,7 +165,7 @@ export async function generateStorePickup(runId: string | undefined, options: {
     if (matched.length) {
       const renderer = await createPickupRenderer(db, options.cardImages, options.rarityIcons);
       for (const [index, plan] of planStorePickup(matched, renderer.layouts).entries()) {
-        const { image, page, renderVideo } = await renderer.render(plan, index, publication.sourceDate, checkedAt);
+        const { image, page, renderVideo, compilationCards } = await renderer.render(plan, index, publication.sourceDate, checkedAt);
         await saveMedia(index, page.file, image, 'image/png');
         let video: { videoFile: string; videoCredit: string } | undefined;
         if (page.ids.length >= MIN_PICKUP_VIDEO_CARDS) {
@@ -175,11 +182,31 @@ export async function generateStorePickup(runId: string | undefined, options: {
             issues.report('エンジニア対応', page.franchise + ' ' + page.pageTitle, '動画生成・保存失敗: ' + String(error));
           }
         }
+        if (destination) localCards.push(...compilationCards);
+        else try {
+          const key = editionId + '/' + index + '.json';
+          inputs.push(key);
+          const { error } = await db.storage.from(INPUT_BUCKET).upload(key, encodePickupInputs(compilationCards), {contentType:'application/json'});
+          if (error) throw error;
+        } catch (error) {
+          inputsComplete = false;
+          issues.report('エンジニア対応', 'まとめ動画の素材保存', String(error));
+        }
         pages.push({ ...page, ...video });
       }
     }
     if (JSON.stringify(await readPages()) !== JSON.stringify(before)) throw new Error('照合中に店頭表が更新されました');
-    const manifest = { editionId, runId, orderListImportId: run.order_list_import_id, startedAt: run.started_at,
+    const requestId = randomUUID();
+    let tiktok: PickupCompilation | undefined;
+    if (destination && localCards.length) {
+      try {
+        const files = await compilationFiles(localCards, checkedAt, publication.sourceDate);
+        await writeFile(join(destination,files.result.coverFile),files.cover);
+        await writeFile(join(destination,files.result.videoFile),files.video);
+        tiktok = files.result;
+      } catch (error) { issues.report('エンジニア対応','まとめ動画',String(error)); }
+    }
+    const manifest = { ...(tiktok ? { tiktok } : {}), ...(!destination && pages.length && inputsComplete ? {compilationInputs:true} : {}), editionId, runId, orderListImportId: run.order_list_import_id, startedAt: run.started_at,
       date, sourceDate: publication.sourceDate, checkedAt, note, storePageVersions: publication.storePageVersions, pages };
     if (destination) {
       await writeFile(join(destination, '一覧コピー.txt'), formatPickupCopy(pages.map(page => ({ ...page, note }))));
@@ -189,13 +216,37 @@ export async function generateStorePickup(runId: string | undefined, options: {
     } else {
       if (date !== jstDay(new Date())) throw new Error('画像生成中に日付が変わりました');
       await db.from('tokyo_store_pickup_edition').insert({ id: editionId, run_id: runId,
-        business_date: date, checked_at: checkedAt, manifest, reference_prices: referencePrices }).throwOnError();
+        business_date: date, checked_at: checkedAt, manifest, reference_prices: referencePrices,
+        ...(pages.length ? { compilation_id: requestId, compilation_started_at: new Date().toISOString(),
+          compilation_status: inputsComplete ? 'queued' : 'failed' } : {}) }).throwOnError();
+      if (pages.length && inputsComplete) {
+        try {
+          await runCloudRunJob({
+            jobName: process.env.GENERATE_JOB_NAME?.trim() || 'haraka-manman-akihabara-generate',
+            projectId: process.env.GCP_PROJECT_ID || 'spectre-tomstocks-20260227',
+            region: process.env.GCP_LOCATION || process.env.GCP_REGION || 'asia-northeast1', taskCount: 1,
+            tokenFetcher: fetchMetadataAccessToken,
+            containerOverrides: [{env: [
+              {name:'JOB_NAME',value:'render-pickup-compilation'}, {name:'PICKUP_EDITION_ID',value:editionId},
+              {name:'COMPILATION_REQUEST_ID',value:requestId},
+            ]}],
+          });
+        } catch (error) {
+          await db.from('tokyo_store_pickup_edition').update({compilation_status:'failed'}).eq('id',editionId)
+            .eq('compilation_id',requestId).eq('compilation_status','queued');
+          issues.report('エンジニア対応','まとめ動画の起動',String(error));
+        }
+      }
     }
     const videoCount = pages.filter(page => page.videoFile).length;
     console.log(`[store-pickup] 注文リスト掲載 ${listed.length}件 / ピックアップ ${matched.length}件・画像${pages.length}枚・動画${videoCount}本`);
     return manifest;
   } catch (error) {
     await discardUnpublishedMedia(db, editionId, staged);
+    if (inputs.length) try {
+      const {data} = await db.from('tokyo_store_pickup_edition').select('id').eq('id',editionId).maybeSingle().throwOnError();
+      if (!data) await db.storage.from(INPUT_BUCKET).remove(inputs);
+    } catch (cleanupError) { console.warn('[store-pickup] まとめ素材の削除を保留',editionId,cleanupError); }
     throw error;
   } finally {
     if (!destination) await issues.notify();

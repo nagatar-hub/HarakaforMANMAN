@@ -1,6 +1,7 @@
 import { createSupabaseClientFromSecrets } from './lib/supabase.js';
 import { runSync } from './jobs/sync.js';
 import { runGenerate } from './jobs/generate.js';
+import { runPickupCompilation } from './jobs/render-pickup-compilation.js';
 import { generateStorePickup } from './jobs/generate-store-pickup.js';
 import { runGeneratePelekaPostal } from './jobs/generate-peleka-postal.js';
 import { runRefreshPelekaPostal } from './jobs/refresh-peleka-postal.js';
@@ -27,6 +28,9 @@ async function main() {
         break;
       case 'generate':
         await runGenerate();
+        break;
+      case 'render-pickup-compilation':
+        await runPickupCompilation(await createSupabaseClientFromSecrets(), process.env.PICKUP_EDITION_ID, process.env.COMPILATION_REQUEST_ID);
         break;
       case 'generate-store-pickup':
         await generateStorePickup(process.env.RUN_ID, { localOutput: process.env.STORE_PICKUP_OUTPUT_DIR });

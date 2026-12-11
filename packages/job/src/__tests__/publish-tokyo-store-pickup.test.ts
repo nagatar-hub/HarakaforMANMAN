@@ -5,6 +5,7 @@ import sharp from 'sharp';
 import { generateStorePickup } from '../jobs/generate-store-pickup.js';
 import * as market from '../lib/store-pickup-quotes.js';
 import * as videos from '../lib/store-pickup-video.js';
+import * as cloud from '../lib/cloud-run.js';
 import * as discord from '../lib/discord.js';
 
 jest.mock('../lib/store.js', () => ({ STORE_NAME: 'manman-akihabara' }));
@@ -21,6 +22,7 @@ const layout = {
 
 test.each(['publish', 'one-card', 'two-cards', 'tie', 'video-render-failed', 'video-upload-failed', 'source-changed', 'lost-insert-response'] as const)(
   '掲載版の作成から読戻し・清掃まで %s', async scenario => {
+    const launch = jest.spyOn(cloud,'runCloudRunJob').mockResolvedValue(undefined);
     const now = new Date().toISOString();
     const run = { id: 'run', store, started_at: now, order_list_import_id: 'list', tokyo_snapshot_id: 'snapshot' };
     const reference = scenario === 'tie' ? 50000 : 42000;
@@ -48,6 +50,13 @@ test.each(['publish', 'one-card', 'two-cards', 'tie', 'video-render-failed', 'vi
       const url = new URL(request.url);
       const table = url.pathname.split('/').pop();
       if (url.pathname.startsWith('/storage/v1/')) {
+        if (url.pathname.includes('/tokyo-pickup-compilation-inputs')) {
+          if (request.method === 'POST') {
+            const packet = await request.json() as {faces: {id:string}[]};
+            expect(packet.faces.map((f: {id:string})=>f.id)).toEqual(ids);
+          }
+          return Response.json({});
+        }
         if (request.method === 'GET') return new Response(new Uint8Array(png));
         if (request.method === 'DELETE') {
           removed.push(await request.json() as { prefixes: string[] });
@@ -132,6 +141,7 @@ test.each(['publish', 'one-card', 'two-cards', 'tie', 'video-render-failed', 'vi
         }
       }
     }
+    expect(launch).toHaveBeenCalledTimes(['source-changed','lost-insert-response','tie'].includes(scenario) ? 0 : 1);
     expect(uploaded).toHaveLength(scenario === 'tie' ? 0 : scenario === 'video-render-failed' || count < 3 ? 1 : 2);
     if (uploaded.length) {
       expect(await sharp(uploaded[0]).metadata()).toMatchObject({ format: 'png', width: 480, height: 410 });

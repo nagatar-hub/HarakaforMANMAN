@@ -5,6 +5,8 @@ import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
+export type CompilationCard = { id: string; image: Buffer; cardBack?: Buffer; price: number; reference: number };
+const python = process.platform === 'win32' ? 'python' : 'python3';
 const renderer = resolve(__dirname, '../../assets/store-pickup-video/render.py');
 export const PICKUP_VIDEO_CREDIT = 'BGM：Energy Drink／Reo';
 export const MIN_PICKUP_VIDEO_CARDS = 3;
@@ -18,6 +20,20 @@ type VideoInput = {
 
 /** Use the same sheet, card order and frozen amounts as the published pickup image. */
 export async function renderStorePickupVideo({ sheet, cardBack, cards, checkedAt }: VideoInput): Promise<Buffer> {
+  return (await renderMedia({sheet, cardBack, cards, checkedAt})).video;
+}
+
+export async function renderPickupCompilation(cards: CompilationCard[], checkedAt: string, sourceDate: string) {
+  const ordered = [...cards].sort((a, b) => a.price - b.price);
+  const { video, cover } = await renderMedia({ cards: ordered, sourceDate, checkedAt });
+  return { video, cover: cover!, cardIds: ordered.map(card => card.id), highestCardId: ordered.at(-1)!.id,
+    highestPrice: ordered.at(-1)!.price };
+}
+
+async function renderMedia({ sheet, cardBack, cards, checkedAt, sourceDate }: {
+  sheet?: Buffer; cardBack?: Buffer; checkedAt: string; sourceDate?: string;
+  cards: (VideoInput['cards'][number] & {cardBack?: Buffer})[];
+}) {
   if (!cards.length || cards.some(card => !card.image.length ||
     ![card.price, card.reference].every(amount => Number.isSafeInteger(amount) && amount > 0))) {
     throw new Error('動画の掲載カード・買取価格・参考価格を確認してください');
@@ -27,16 +43,21 @@ export async function renderStorePickupVideo({ sheet, cardBack, cards, checkedAt
   }).format(new Date(checkedAt));
   const dir = await mkdtemp(join(tmpdir(), 'tokyo-pickup-video-'));
   try {
-    await writeFile(join(dir, 'sheet.png'), sheet);
+    if (sheet) await writeFile(join(dir, 'sheet.png'), sheet);
     if (cardBack) await writeFile(join(dir, 'back.img'), cardBack);
     for (const [index, card] of cards.entries()) {
       await writeFile(join(dir, index + '.img'), card.image);
+      if (card.cardBack) await writeFile(join(dir, index + '.back.img'), card.cardBack);
     }
     await writeFile(join(dir, 'page.json'), JSON.stringify({
-      checkedTime, credit: PICKUP_VIDEO_CREDIT, cards: cards.map(({ price, reference }) => ({ price, reference })),
+      ...(sourceDate ? { mode: 'compilation' } : {}), checkedTime, credit: PICKUP_VIDEO_CREDIT, cards: cards.map(({ price, reference }) => ({ price, reference })),
     }));
-    await run(process.platform === 'win32' ? 'python' : 'python3', [renderer, dir], { windowsHide: true });
-    return await readFile(join(dir, 'video.mp4'));
+    if (sourceDate) {
+      await run(python, [resolve(renderer, '../cover.py'), join(dir, (cards.length - 1) + '.img'),
+        sourceDate, join(dir, 'cover.png')], { windowsHide: true });
+    }
+    await run(python, [renderer, dir], { windowsHide: true });
+    return { video: await readFile(join(dir, 'video.mp4')), cover: sourceDate ? await readFile(join(dir, 'cover.png')) : undefined };
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

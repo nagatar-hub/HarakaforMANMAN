@@ -26,12 +26,14 @@ test('店頭・郵送タブの表示と一括・選択DLが混ざらず、切替
         if (!(index in states)) states[index] = initial;
         return [states[index], (value: any) => { states[index] = typeof value === 'function' ? value(states[index]) : value; }];
       },
+      useCallback: (callback: () => void) => callback,
       useEffect: (callback: () => void) => { effect = callback; },
     };
     if (name === '@/lib/gallery-store-pickups') return require('../lib/gallery-store-pickups');
     if (name === '@/lib/download-images') return { ...downloads, fetchImagesAsFiles: fetchFiles, downloadFilesAsZip: zip, isShareSupported: () => false };
     if (name === 'next/link' || name === 'next/image') return { __esModule: true, default: name };
     if (name === '@/components/franchise-tabs') return { FranchiseTabs: 'FranchiseTabs' };
+    if (name === './pickup-compilation') return { PickupCompilationPanel: 'PickupCompilationPanel' };
     if (name.includes('modal') || name.includes('gallery-tabs')) return {};
     return require(name);
   };

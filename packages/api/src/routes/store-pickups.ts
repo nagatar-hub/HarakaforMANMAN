@@ -1,3 +1,7 @@
+import { randomUUID } from 'node:crypto';
+import { COMPILATION_LEASE_MS, compilationInProgress } from '@haraka/shared';
+import { executeCloudRunJob } from '../lib/cloud-run-jobs.js';
+import { isDefinitiveCloudRunJobRejection } from '../lib/cloud-run-errors.js';
 import { Hono } from 'hono';
 import { PassThrough, Readable } from 'node:stream';
 import JSZip from 'jszip';
@@ -16,13 +20,13 @@ storePickupRoutes.get('/gallery/store-pickups', async c => {
   if (STORE_NAME !== tokyo || !/^\d{4}-\d{2}-\d{2}$/.test(date) || (runId !== undefined && !uuid.test(runId))) return c.notFound();
   c.header('Cache-Control', 'no-store');
   const db = createSupabaseClient();
-  let query = db.from('tokyo_store_pickup_edition').select('run_id,manifest').eq('business_date', date);
+  let query = db.from('tokyo_store_pickup_edition').select('run_id,manifest,tiktok,compilation_status,compilation_started_at').eq('business_date', date);
   if (runId) query = query.eq('run_id', runId);
   const { data: edition, error } = await query.order('checked_at', { ascending: false })
     .order('published_at', { ascending: false }).order('id', { ascending: false }).limit(1).maybeSingle();
   if (error) return c.json({ error: '店頭ピックアップを取得できませんでした' }, 503);
   if (!edition) return c.json(null);
-  const { storePageVersions, ...manifest } = edition.manifest;
+  const { storePageVersions, compilationInputs, ...manifest } = edition.manifest;
   if (!isRecord(storePageVersions)) return c.json(null);
   // A single-page edit or a new render can change prices while its pickup is still being generated.
   const { data: pages, error: pageError } = await db.from('generated_page').select('id,status,image_key')
@@ -30,7 +34,47 @@ storePickupRoutes.get('/gallery/store-pickups', async c => {
   if (pageError) return c.json({ error: '元の店頭表を確認できませんでした' }, 503);
   if (!pages?.length || pages.length !== Object.keys(storePageVersions).length ||
       pages.some(page => page.status !== 'generated' || !page.image_key || storePageVersions[page.id] !== page.image_key)) return c.json(null);
-  return c.json(manifest);
+  return c.json({ ...manifest, ...(edition.tiktok ? { tiktok:edition.tiktok } : {}),
+    ...(edition.compilation_status ? { compilationStatus: displayStatus(edition) } : {}) });
+});
+
+function displayStatus(edition: {compilation_status: string | null; compilation_started_at: string | null}) {
+  if (['queued','running'].includes(edition.compilation_status ?? '') &&
+      !compilationInProgress(edition.compilation_status,edition.compilation_started_at)) return 'failed';
+  return edition.compilation_status;
+}
+
+storePickupRoutes.post('/gallery/store-pickups/:id/compilation', async c => {
+  const {id} = c.req.param();
+  if (!uuid.test(id)) return c.notFound();
+  const db = createSupabaseClient();
+  const table = 'tokyo_store_pickup_edition';
+  const {data: edition} = await db.from(table).select('run_id,business_date,manifest').eq('store',tokyo).eq('id',id).maybeSingle().throwOnError();
+  if (!edition || !Array.isArray(edition.manifest.pages) || !edition.manifest.pages.length) return c.notFound();
+  const {data:latest} = await db.from(table).select('id').eq('run_id',edition.run_id)
+    .order('checked_at',{ascending:false}).order('published_at',{ascending:false}).order('id',{ascending:false}).limit(1).maybeSingle().throwOnError();
+  const {data:pages} = await db.from('generated_page').select('id,status,image_key').eq('run_id',edition.run_id).eq('kind','store').throwOnError();
+  const versions = edition.manifest.storePageVersions;
+  if (latest?.id !== id || !isRecord(versions) || !pages.length || pages.length !== Object.keys(versions).length ||
+      pages.some(p=>p.status !== 'generated' || !p.image_key || versions[p.id] !== p.image_key))
+    return c.json({error:'店頭表が更新されました。最新のピックアップ表を読み込み直してください。'},409);
+  const requestId = randomUUID();
+  const cutoff = new Date(Date.now()-COMPILATION_LEASE_MS).toISOString();
+  const {data:claimed} = await db.from(table).update({compilation_id:requestId,compilation_started_at:new Date().toISOString(),compilation_status:'queued'})
+    .eq('id',id).or('compilation_status.is.null,compilation_status.in.(ready,failed),compilation_started_at.lt.'+cutoff).select('id').maybeSingle().throwOnError();
+  if (claimed) {
+    try {
+      await executeCloudRunJob(process.env.GENERATE_JOB_NAME?.trim() || 'haraka-manman-akihabara-generate',
+        {taskCount:1,env:{ JOB_NAME:'render-pickup-compilation', PICKUP_EDITION_ID:id, COMPILATION_REQUEST_ID:requestId }});
+    } catch (e) {
+      if (isDefinitiveCloudRunJobRejection(e)) {
+        await db.from(table).update({compilation_status:'failed'}).eq('id',id).eq('compilation_id',requestId).eq('compilation_status','queued').throwOnError();
+        return c.json({error:'まとめ動画の生成を開始できませんでした。'},503);
+      }
+      console.warn('[pickup-compilation] 起動結果の確認待ち',requestId);
+    }
+  }
+  return c.json({editionId:id},202);
 });
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -78,7 +122,7 @@ storePickupRoutes.get('/gallery/store-pickups/:id/:file', async c => {
   if (!uuid.test(id)) return c.notFound();
   const db = createSupabaseClient();
   const { data: edition, error } = await db.from('tokyo_store_pickup_edition')
-    .select('business_date,manifest').eq('id', id).maybeSingle();
+    .select('business_date,manifest,tiktok').eq('id', id).maybeSingle();
   if (error) return c.json({ error: '店頭ピックアップを取得できませんでした' }, 503);
   if (!edition) return c.notFound();
   const pages = edition.manifest.pages;
@@ -92,6 +136,12 @@ storePickupRoutes.get('/gallery/store-pickups/:id/:file', async c => {
     const image = { filename: page.file, path: prefix + '.png' };
     return page.videoFile ? [image, { filename: page.videoFile, path: prefix + '.mp4' }] : [image];
   });
+  if (edition.tiktok) {
+    for (const [name, pattern] of [[edition.tiktok.coverFile,/^tiktok-[a-f0-9]{16}\.png$/],[edition.tiktok.videoFile,/^tiktok-[a-f0-9]{16}\.mp4$/]] as const) {
+      if (!pattern.test(name)) return c.notFound();
+      assets.push({filename:name,path:'stores/'+tokyo+'/store-pickups/'+id+'/'+name});
+    }
+  }
   if (file !== 'pickup.zip') {
     const asset = assets.find(asset => asset.filename === file);
     if (!asset) return c.notFound();
@@ -115,6 +165,6 @@ storePickupRoutes.get('/gallery/store-pickups/:id/:file', async c => {
   return new Response(Readable.toWeb(output) as ReadableStream, { headers: {
     'Content-Type': 'application/zip',
     'Content-Disposition': `attachment; filename="tokyo-store-pickup-${edition.business_date}.zip"`,
-    'Cache-Control': 'public, max-age=86400, immutable',
+    'Cache-Control': 'no-store',
   } });
 });

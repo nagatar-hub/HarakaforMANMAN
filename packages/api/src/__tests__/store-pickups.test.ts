@@ -119,3 +119,24 @@ test('動画の再生・保存・一括ZIPは公開版に記録したファイ�
   pages[0].videoFile = '../escaped.mp4';
   assert.equal((await storePickupRoutes.request(root + 'pickup.zip')).status, 404);
 });
+
+test('まとめの動画と表紙は版に登録したファイルだけを単体保存・ZIPに含める', async t => {
+  const { storePickupRoutes } = await import('../routes/store-pickups.js');
+  const root = '/gallery/store-pickups/' + editionId + '/';
+  const tiktok = { videoFile: 'tiktok-1122334455667788.mp4', coverFile: 'tiktok-0123456789abcdef.png' };
+  t.mock.method(globalThis,'fetch', async (input: Parameters<typeof fetch>[0])=>{
+    const url = new URL(new Request(input).url);
+    if (url.pathname.endsWith('tokyo_store_pickup_edition')) return Response.json([{...edition,tiktok}]);
+    return new Response(url.pathname.split('/').at(-1));
+  });
+  for (const name of Object.values(tiktok)) {
+    const response = await storePickupRoutes.request(root+name+'?download=1');
+    const destination = new URL(response.headers.get('location')!);
+    assert(destination.pathname.endsWith('/'+editionId+'/'+name));
+    assert.equal(destination.searchParams.get('download'),name);
+  }
+  const zip = await JSZip.loadAsync(await (await storePickupRoutes.request(root+'pickup.zip')).arrayBuffer(),{checkCRC32:true});
+  assert.deepEqual(Object.keys(zip.files),[publicManifest.pages[0].file,tiktok.coverFile,tiktok.videoFile]);
+  tiktok.videoFile = '../not-published.mp4';
+  assert.equal((await storePickupRoutes.request(root+'pickup.zip')).status,404);
+});
