@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { PickupEdition } from '@/lib/gallery-store-pickups';
 
 export function PickupCompilationPanel({ initial, apiUrl, onEditionChange }: {
-  initial: PickupEdition; apiUrl: string; onEditionChange: () => void;
+  initial: PickupEdition; apiUrl: string; onEditionChange: (runId: string) => void;
 }) {
   const [edition, setEdition] = useState(initial);
   const [starting, setStarting] = useState(false);
@@ -26,7 +26,7 @@ export function PickupCompilationPanel({ initial, apiUrl, onEditionChange }: {
         if (!response.ok) throw Error('生成状況を取得できません。再確認中です。');
         const next: PickupEdition | null = await response.json();
         if (controller.signal.aborted) return;
-        if (next?.editionId !== initial.editionId) { onEditionChange(); return; }
+        if (next?.editionId !== initial.editionId) { onEditionChange(initial.runId); return; }
         setEdition(next);
         setError('');
         if (next.compilationStatus === 'ready' && next.tiktok && downloadOnReady.current) {
@@ -53,6 +53,7 @@ export function PickupCompilationPanel({ initial, apiUrl, onEditionChange }: {
       const response = await fetch('/api/backend/api/gallery/store-pickups/'+edition.editionId+'/compilation', {method:'POST'});
       if (!response.ok) {
         const details = await response.json().catch(() => ({}));
+        if (response.status === 409) onEditionChange(edition.runId);
         throw Error(details.error || 'まとめ動画の生成を開始できませんでした。');
       }
       downloadOnReady.current = true;

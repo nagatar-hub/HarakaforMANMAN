@@ -26,7 +26,11 @@ export default function GalleryDateClient({ date, enableStorePickups }: { date: 
   const [copyStatus, setCopyStatus] = useState('');
   const [reload, setReload] = useState(0);
   const [pickupEditions, setPickupEditions] = useState<Record<string,PickupEdition>>({});
-  const reloadEdition = useCallback(() => setReload(n=>n+1), []);
+  const [refreshRun, setRefreshRun] = useState<string | null>(null);
+  const reloadEdition = useCallback((runId: string) => {
+    setRefreshRun(runId);
+    setReload(n => n + 1);
+  }, []);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState('all');
   const [kindFilter, setKindFilter] = useState<'store' | 'postal'>('store');
@@ -43,6 +47,7 @@ export default function GalleryDateClient({ date, enableStorePickups }: { date: 
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
+    let pickupTimer: ReturnType<typeof setTimeout> | undefined;
     async function load() {
       setLoading(true);
       setPickupPages([]);
@@ -66,19 +71,32 @@ export default function GalleryDateClient({ date, enableStorePickups }: { date: 
           }
           if (enableStorePickups) {
             const storeRuns = new Map(data.filter(img => img.kind === 'store').map(img => [img.run_id, img]));
-            const editions = await Promise.all([...storeRuns.values()].map(async source => {
+            async function readEdition(source: PageImage) {
               try {
                 const query = new URLSearchParams({ date, runId: source.run_id });
                 const res = await fetch(`${apiUrl}/api/gallery/store-pickups?${query}`, { signal, cache: 'no-store' });
                 const edition: PickupEdition | null = res.ok ? await res.json() : null;
-                const pages = pickupGalleryPages(edition,date,source,apiUrl);
-                return pages.length && edition ? {edition,pages} : null;
+                if (!edition || edition.runId !== source.run_id || edition.date !== date) return null;
+                return { edition, pages: pickupGalleryPages(edition,date,source,apiUrl) };
               } catch { return null; }
-            }));
+            }
+            const editions = await Promise.all([...storeRuns.values()].map(readEdition));
             if (!signal.aborted) {
               const published = editions.filter(entry=>entry !== null);
               setPickupPages(published.flatMap(entry=>entry.pages));
               setPickupEditions(Object.fromEntries(published.map(entry=>[entry.edition.runId,entry.edition])));
+              const source = refreshRun ? storeRuns.get(refreshRun) : undefined;
+              if (source && !published.some(entry => entry.edition.runId === source.run_id)) {
+                // A store-page edit finishes before its replacement pickup edition is published.
+                const poll = async () => {
+                  const next = await readEdition(source);
+                  if (signal.aborted) return;
+                  if (!next) { pickupTimer = setTimeout(poll, 10_000); return; }
+                  setPickupPages(prev => [...prev.filter(page=>page.run_id !== source.run_id), ...next.pages]);
+                  setPickupEditions(prev => ({ ...prev, [source.run_id]: next.edition }));
+                };
+                pickupTimer = setTimeout(poll, 5000);
+              }
             }
           }
         }
@@ -88,8 +106,8 @@ export default function GalleryDateClient({ date, enableStorePickups }: { date: 
       if (!signal.aborted) setLoading(false);
     }
     load();
-    return () => controller.abort();
-  }, [date, enableStorePickups, reload]);
+    return () => { controller.abort(); clearTimeout(pickupTimer); };
+  }, [date, enableStorePickups, reload, refreshRun]);
 
   const hasPelekaPostal = images.some(image => image.is_peleka_postal);
   const showPickups = pickupPages.length > 0 && (!hasPelekaPostal || kindFilter === 'store');
@@ -403,7 +421,9 @@ export default function GalleryDateClient({ date, enableStorePickups }: { date: 
                   </button>
                 )}
 
-                {!isCollapsed && showPickups && pickupEditions[runId] && <PickupCompilationPanel
+                {!isCollapsed && enableStorePickups && refreshRun === runId && !pickupEditions[runId] && kindFilter === 'store' &&
+                  <p role="status" className="mb-4 text-sm text-text-secondary">編集後のピックアップ表を確認しています…</p>}
+                {!isCollapsed && showPickups && !!pickupEditions[runId]?.pages.length && <PickupCompilationPanel
                   key={pickupEditions[runId].editionId} initial={pickupEditions[runId]}
                   apiUrl={process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8080'} onEditionChange={reloadEdition} />}
                 {!isCollapsed && Array.from(franchiseGroups.entries()).map(([franchise, pages]) => (
@@ -485,7 +505,9 @@ export default function GalleryDateClient({ date, enableStorePickups }: { date: 
           onClose={() => setDetailPageId(null)}
           onRegenerated={() => {
             // 再生成後に画像一覧をリロード
-            setReload(n => n + 1);
+            const source = images.find(page => page.id === detailPageId);
+            if (enableStorePickups && source?.kind === 'store') reloadEdition(source.run_id);
+            else setReload(n => n + 1);
           }}
         />
       )}
