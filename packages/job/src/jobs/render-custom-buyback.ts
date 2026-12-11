@@ -4,6 +4,7 @@ import { RunIssues } from '../lib/run-issues.js';
  * generated_page, or the public Google Sheet.
  */
 import sharp from 'sharp';
+import { stampPostalIdentifier } from '../lib/tokyo-postal-identifier.js';
 import {
   planCustomBuybackPages,
 } from '@haraka/shared';
@@ -165,7 +166,7 @@ async function renderSheet(supabase: Supabase, sheet: CustomBuybackSheetRow, rev
   if (items.length === 0) throw new Error('カードが1件もありません');
   if (!profile) throw new Error(`asset_profile がありません: ${sheet.franchise}`);
 
-  const plans = planCustomBuybackPages(items.map((item) => item.id), layouts, sheet.product_type);
+  const plans = planCustomBuybackPages(items.map((item) => item.id), layouts, sheet.product_type, sheet.store);
   if (!plans || plans.length === 0) throw new Error('利用できるレイアウトがありません');
   const itemById = new Map(items.map((item) => [item.id, item]));
   const accessToken = await getAccessToken();
@@ -322,7 +323,7 @@ async function renderOnePage(params: RenderOnePageParams): Promise<CustomBuyback
     });
     if (!renderable.length) throw new Error('掲載できる商品画像がありません');
     const dateText = customBuybackDisplayDateText(sheet.display_date);
-    const imageBuffer = await composePage({
+    const composed = await composePage({
       templateBuffer,
       cardBackBuffer,
       cards: renderable,
@@ -340,6 +341,8 @@ async function renderOnePage(params: RenderOnePageParams): Promise<CustomBuyback
       totalSlots: layout.total_slots,
     });
 
+    const imageBuffer = sheet.store === 'manman-akihabara' && sheet.product_type === 'box' && sheet.kind === 'postal'
+      ? await stampPostalIdentifier(composed) : composed;
     const safeFranchise = sheet.franchise.replace(/[^a-zA-Z0-9._-]/g, '') || 'franchise';
     const storageKey = `${CUSTOM_BUYBACK_STORAGE_PREFIX}/${sheet.id}/revision_${revision}/${safeFranchise}_${sheet.product_type}_${sheet.kind}_${String(pageIndex + 1).padStart(2, '0')}.png`;
     const { error: uploadError } = await supabase.storage.from('haraka-images').upload(storageKey, imageBuffer, {

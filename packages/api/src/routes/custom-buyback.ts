@@ -110,8 +110,8 @@ export function parseCustomBuybackCreate(body: unknown, storeName = STORE_NAME):
   if (!isCustomBuybackFranchise(franchise, storeName)) return { ok: false, error: 'カードタイトルが正しくありません' };
   if (!PRODUCT_TYPES.has(productType as CustomBuybackProductType)) return { ok: false, error: 'PSAまたはBOXを選択してください' };
   if (!KINDS.has(kind as CustomBuybackKind)) return { ok: false, error: '店頭用または郵送用を選択してください' };
-  if (storeName === 'manman-akihabara' && TOKYO_SHARED_FRANCHISES.has(franchise as CustomBuybackFranchise) && kind !== 'store') {
-    return { ok: false, error: 'ヴァイスとドラゴンボールは店頭用のみ対応しています' };
+  if (storeName === 'manman-akihabara' && TOKYO_SHARED_FRANCHISES.has(franchise as CustomBuybackFranchise) && productType !== 'box' && kind !== 'store') {
+    return { ok: false, error: 'ヴァイスとドラゴンボールのPSAは店頭用のみ対応しています' };
   }
   if (!isIsoCalendarDate(displayDate)) return { ok: false, error: '表の日付を正しく入力してください' };
   return {
@@ -462,7 +462,7 @@ async function sheetDetail(supabase: DbClient, sheet: CustomBuybackSheetRow) {
   if (layoutsResult.error) throw new Error(`レイアウト取得失敗: ${layoutsResult.error.message}`);
   const items = itemsResult.data ?? [];
   const layouts = layoutsResult.data ?? [];
-  const preview = planCustomBuybackPages(items.map((item) => item.id), layouts, sheet.product_type);
+  const preview = planCustomBuybackPages(items.map((item) => item.id), layouts, sheet.product_type, sheet.store);
   return { sheet, items, pages: pagesResult.data ?? [], layouts, preview };
 }
 

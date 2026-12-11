@@ -1,3 +1,4 @@
+import { planTokyoBoxPages } from './tokyo-box-layout.js';
 import type { CustomBuybackProductType, LayoutTemplateRow, PreparedCardRow } from '../types/database.js';
 
 export const CUSTOM_BUYBACK_MAX_ITEMS = 400;
@@ -112,7 +113,13 @@ export function planCustomBuybackPages<L extends CustomLayoutCandidate>(
   itemIds: string[],
   candidates: L[],
   productType: CustomBuybackProductType,
+  store?: string,
 ): CustomPagePlan<L>[] | null {
+  if (store === 'manman-akihabara' && productType === 'box' && itemIds.length) {
+    const box = candidates.filter(layout => layout.is_active && layout.total_slots > 0 && layout.slug.startsWith('box_'));
+    if (!box.length) return null;
+    return planTokyoBoxPages(itemIds, box).map(({ layout, items }, pageIndex) => ({ pageIndex, layout, itemIds: items }));
+  }
   const layouts = selectCustomLayoutCombination(itemIds.length, candidates, productType);
   if (!layouts) return null;
   let cursor = 0;

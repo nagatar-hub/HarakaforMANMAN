@@ -1,4 +1,4 @@
-import { FRANCHISES, type Franchise, type LayoutTemplateRow, type PreparedCardRow } from '@haraka/shared';
+import { FRANCHISES, planTokyoBoxPages, type Franchise, type LayoutTemplateRow, type PreparedCardRow } from '@haraka/shared';
 import type { StoreQuote } from './store-pickup-quotes.js';
 
 export type PickupOffer = {
@@ -103,9 +103,15 @@ export function planStorePickup(offers: PickupOffer[], layouts: LayoutTemplateRo
         && l.is_active && l.total_slots > 0 && l.slug.startsWith('box_') === box)
         .sort((a, b) => a.total_slots - b.total_slots || (b.priority ?? 0) - (a.priority ?? 0));
       if (!candidates.length) throw new Error('店頭テンプレート不足: ' + franchise + ' ' + group[0].category);
+      if (box) {
+        for (const {layout, items} of planTokyoBoxPages(group, candidates)) {
+          sheets.push({franchise, category: 'BOX', grade: 'BOX', pageTitle: 'BOX', layout, items,
+            boxPriceLowEnabled: items[0].boxPriceLowEnabled});
+        }
+        continue;
+      }
       const largest = candidates[candidates.length - 1].total_slots;
       const smallestUsable = candidates.find(l => l.total_slots >= 4)?.total_slots ?? largest;
-      // Some franchises only have a large BOX template. Keep using its actual capacity.
       const target = smallestUsable > 6 ? smallestUsable : Math.min(4, largest);
       const capacity = Math.min(largest, target + 2);
       for (const items of packPickupCategories(group, target, capacity)) {
