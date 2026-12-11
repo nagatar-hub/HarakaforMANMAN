@@ -6,7 +6,7 @@ import {
   normalizeStorePricingSettings, postalProductIdentity, tokyoBoxAliasName, tokyoBusinessDate,
   fetchShinsokuPostalProducts, TOKYO_PRICE_SOURCES, validateTokyoSourceDiscountRates, validateTokyoOutlierGuard,
   validateTokyoPriceMaxAgeDays,
-  type PostalCandidate, type ShinsokuPostalProduct, type StorePricingSettings, type TokyoPriceSource, type TokyoOutlierGuard,
+  type PostalCandidate, type ShinsokuPostalProduct, type StorePricingSettings, type Franchise, type TokyoPriceSource, type TokyoOutlierGuard,
 } from '@haraka/shared';
 import { createSupabaseClientFromSecrets } from '../lib/supabase.js';
 import { isBoxRow } from '../lib/box-row.js';
@@ -180,6 +180,14 @@ const KECAK_PSA_REVIEWED_SHINSOKU = new Map([
   ['3c08a750-ebab-4c14-9461-864558050f78', 'IAO2400000702'], // OP02-013-P 和柄エース
   ['09227b9f-dd5a-4685-8ddd-377bab44d482', 'IAO2500000215'], // EB01-056 フランぺ（シンソクは EB01-056[OP10]）
   ['e1058b1a-0af4-4467-bf46-a3a794b779ef', 'IAO2400000661'], // OP01-016-R 中国赤ナミ
+  // 2026-12-02: オーダーリストとシンソクの画像で絵柄を照合。型番だけでは別版を区別できない。
+  ['25e45d24-c589-4513-be03-99afd5c40ad6', 'IAO2400000544'], // OP06-001 ウタ（リーパラ）
+  ['b4b5ffd5-1df7-4eea-9df5-c9fea45a3f1f', 'IAO2600003825'], // EB03-042 コアラ（ヒロイン）
+  ['9989371f-2e56-44a8-a662-692669413c2c', 'IAO2300025502'], // OP04-083-M サボ（コミパラ）
+  ['914895b7-969d-460b-9d26-dcddf28f4100', 'IAO2500005319'], // OP03-112-P シャーロット・プリン（パラレル/和柄）
+  ['c643a2b8-1711-4356-b7cd-95ce34253654', 'IAO2400001877'], // ST02-007-P ジュエリー・ボニー（パラレル/和柄）
+  ['19fa2d06-3270-45a6-ab39-06adf932c0e5', 'IAO2400000608'], // OP01-002-P トラファルガー・ロー（リーパラ）
+  ['5818c3bd-7f64-471f-a418-6698048ef9d5', 'IAO2600003110'], // OP09-061 モンキー・D・ルフィ（2周年）
 ]);
 
 export function tokyoProductCandidates(orderRows: OrderRow[], products: CheckerProduct[], offers: CheckerOffer[],
@@ -507,6 +515,11 @@ export async function buildTokyoBuybackSnapshot(db: SupabaseClient, now = new Da
       },
       price_sources: result.priceSources,
       matched_count: result.products.length, unmatched_count: result.unmatched.length, unmatched: result.unmatched } }, products: result.products };
+}
+
+/** Keep the price helper available to callers of the deployed sync module. */
+export function tokyoDisplayPrice(price: number, _franchise: Franchise, _type: 'PSA10' | 'BOX', discountRate: number): number {
+  return discountedPriceInThousands(price, discountRate);
 }
 
 export async function runTokyoBuybackSync(options: { dryRun?: boolean } = {}) {
