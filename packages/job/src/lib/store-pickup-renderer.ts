@@ -79,7 +79,11 @@ export async function createPickupRenderer(db: SupabaseClient<Database>, cachedI
       cardBack: plan.franchise === 'Pokemon' ? undefined : back,
       checkedAt,
     });
-    return { image, renderVideo, page: { franchise: plan.franchise, grade: plan.grade, category: plan.category, pageTitle: plan.pageTitle,
+    const compilationCards = plan.items.map(({ card, price, reference }) => ({
+      id: card.id, image: images.get(card.id)!, price, reference,
+      cardBack: plan.franchise === 'Pokemon' ? undefined : back,
+    }));
+    return { image, renderVideo, compilationCards, page: { franchise: plan.franchise, grade: plan.grade, category: plan.category, pageTitle: plan.pageTitle,
       checkedAt, heading: FRANCHISE_JA[plan.franchise] + '｜' + plan.category, file, ids: cards.map(c => c.id),
       lines: plan.items.map(pickupCopyLine) } };
   }

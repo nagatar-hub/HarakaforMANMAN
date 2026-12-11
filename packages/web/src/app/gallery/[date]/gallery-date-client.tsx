@@ -1,16 +1,17 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { FranchiseTabs } from '@/components/franchise-tabs';
 import { ImageModal } from '@/components/image-modal';
+import { PickupCompilationPanel } from './pickup-compilation';
 import { PageDetailModal } from './page-detail-modal';
 import { GalleryTabs } from '../gallery-tabs';
 import { fetchImagesAsFiles, shareFiles, downloadFilesAsZip, isShareSupported, latestRunImages, galleryDownloadList } from '@/lib/download-images';
 import type { DownloadableImage } from '@/lib/download-images';
 import { FRANCHISE_JA as SHARED_FRANCHISE_JA, formatPickupCopy } from '@haraka/shared';
-import { pickupGalleryPages, type GalleryImage as PageImage } from '@/lib/gallery-store-pickups';
+import { pickupGalleryPages, type PickupEdition, type GalleryImage as PageImage } from '@/lib/gallery-store-pickups';
 
 const FRANCHISE_JA: Readonly<Record<string, string>> = SHARED_FRANCHISE_JA;
 
@@ -24,6 +25,8 @@ export default function GalleryDateClient({ date, enableStorePickups }: { date: 
   const [pickupOnly, setPickupOnly] = useState(false);
   const [copyStatus, setCopyStatus] = useState('');
   const [reload, setReload] = useState(0);
+  const [pickupEditions, setPickupEditions] = useState<Record<string,PickupEdition>>({});
+  const reloadEdition = useCallback(() => setReload(n=>n+1), []);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState('all');
   const [kindFilter, setKindFilter] = useState<'store' | 'postal'>('store');
@@ -43,6 +46,7 @@ export default function GalleryDateClient({ date, enableStorePickups }: { date: 
     async function load() {
       setLoading(true);
       setPickupPages([]);
+      setPickupEditions({});
       const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8080';
       try {
         const res = await fetch(`${apiUrl}/api/gallery/images?date=${date}`, { signal });
@@ -66,12 +70,16 @@ export default function GalleryDateClient({ date, enableStorePickups }: { date: 
               try {
                 const query = new URLSearchParams({ date, runId: source.run_id });
                 const res = await fetch(`${apiUrl}/api/gallery/store-pickups?${query}`, { signal, cache: 'no-store' });
-                return res.ok ? pickupGalleryPages(await res.json(), date, source, apiUrl) : [];
-              } catch {
-                return [];
-              }
+                const edition: PickupEdition | null = res.ok ? await res.json() : null;
+                const pages = pickupGalleryPages(edition,date,source,apiUrl);
+                return pages.length && edition ? {edition,pages} : null;
+              } catch { return null; }
             }));
-            if (!signal.aborted) setPickupPages(editions.flat());
+            if (!signal.aborted) {
+              const published = editions.filter(entry=>entry !== null);
+              setPickupPages(published.flatMap(entry=>entry.pages));
+              setPickupEditions(Object.fromEntries(published.map(entry=>[entry.edition.runId,entry.edition])));
+            }
           }
         }
       } catch {
@@ -395,6 +403,9 @@ export default function GalleryDateClient({ date, enableStorePickups }: { date: 
                   </button>
                 )}
 
+                {!isCollapsed && showPickups && pickupEditions[runId] && <PickupCompilationPanel
+                  key={pickupEditions[runId].editionId} initial={pickupEditions[runId]}
+                  apiUrl={process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8080'} onEditionChange={reloadEdition} />}
                 {!isCollapsed && Array.from(franchiseGroups.entries()).map(([franchise, pages]) => (
                     <div key={`${runId}-${franchise}`} className="mb-12">
                       <h2 className="text-2xl font-bold text-text-primary mb-5">

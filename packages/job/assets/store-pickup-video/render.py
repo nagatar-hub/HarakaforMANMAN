@@ -22,6 +22,21 @@ harakawebapp packages/job):  python3 render.py <directory>
 Writes <directory>/video.mp4 (1080x1920, 30fps, H.264 + AAC).
 Assets (BGM/SE/card back/logo) come from the private media/ directory or TOKYO_PICKUP_VIDEO_MEDIA_DIR.
 
+Compilation mode (TikTok, all of one day's pickup cards in one video):
+set "mode": "compilation" in page.json and provide <directory>/cover.png
+(the finished 1080x1920 cover from cover.py: the day's highest card
+blurred full-frame under the logo, the headline and the date) instead of
+sheet.png. The cards/<i>.img pairs may arrive in any order; this renderer
+sorts them by buyback price ascending (ties keep the caller's order), so
+the blurred cover card is revealed last. A compilation may mix franchises,
+so <directory>/<i>.back.img may give a card its own back, indexed like
+<i>.img before sorting; cards without one use back.img, then the bundled
+Pokemon back. Everything else -- the 2.90s cycle, so prices stay readable,
+the price plate, the footnotes and the end card -- is the page mode
+unchanged, except that the cover dissolves (slight push-in, blur and
+darkening) into the stage, and the final, highest card holds 0.40s longer.
+Compilation duration is 2.90n + 4.85 seconds (11 cards = 36.75s).
+
 Duration scales with the number of cards on the page: a 0.90s thumbnail,
 then one 2.90s cycle per card, then a 3.35s end card counted from the last
 burst (4 cards = about 15.9s). Any count >= 1 works.
@@ -55,7 +70,9 @@ STORE_HOURS = "営業時間・買取受付 12:00〜18:00"
 
 # Page state, filled by setup() before any frame is drawn.
 DIRECTORY = ITEMS = CHECKED = CREDIT = TOTAL = None
-STAGE = TABLE = BACK = FACES = PLATES = BURSTS = None
+MODE = "page"
+STARTS = []
+STAGE = TABLE = BACK = BACKS = FACES = PLATES = BURSTS = None
 LOGO = LOGO_TARGETS = None
 CARD_H = 1195          # card box height: 856 wide x the standard card ratio
 
@@ -166,6 +183,22 @@ LAUNCH = 0.48              # fly up + overshoot settle
 SPIN_T0, SPIN = 0.48, 0.72  # 1.5 turns, decelerating
 PRICE_T = 1.32             # price pops in (no count-up)
 BURST_T = 2.55             # particle burst; next launch at 2.90 overlaps it
+
+# Compilation only. The card cycle stays 2.90s exactly as the page mode:
+# shortening it would cut the hold in which the price and reference price
+# are read. Only the opening differs (a cover needs longer to dissolve
+# than a table needs to darken) and the last card gets a longer hold.
+COVER_TRANSITION = 0.70    # cover push-in + blur + darkening into the stage
+COVER_FIRST = 1.45         # first launch, overlapping the dissolve tail
+LAST_HOLD_EXTRA = 0.40     # extra hold on the highest card, the reveal
+OPENING_TRANSITION = TRANSITION
+FIRST_LAUNCH = FIRST
+
+
+def burst_time(i):
+    """Seconds from card i's launch to its burst."""
+    extra = LAST_HOLD_EXTRA if MODE == "compilation" and i == len(ITEMS) - 1 else 0.0
+    return BURST_T + extra
 
 # End card, timed from the last burst: the particles scatter, swirl back
 # together into the logo, a sweep crosses it, then it simply holds.
@@ -526,9 +559,10 @@ def footnotes(img, alpha=1.0):
 # ------------------------------------------------------------------- frame
 def draw_card(img, i, t):
     """t seconds since this card's launch. Returns img."""
-    if t < 0 or t >= BURST_T:
+    if t < 0 or t >= burst_time(i):
         return img
     face = FACES[i]
+    back = BACKS[i]
     if t < SPIN_T0:                                   # fly up from below
         def pos(tt):
             e = ease_out_back(tt / LAUNCH)
@@ -537,7 +571,7 @@ def draw_card(img, i, t):
         img = card_shadow(img, CARD_W, cy, 150)
         for dt, a in ((0.07, 0.20), (0.045, 0.32), (0.022, 0.45)):   # motion ghosts
             if t - dt > 0 and t < 0.34:
-                img = paste_center(img, BACK, CARD_CX, pos(t - dt), a)
+                img = paste_center(img, back, CARD_CX, pos(t - dt), a)
         # gold trail under the card
         if t < 0.36:
             layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
@@ -550,13 +584,13 @@ def draw_card(img, i, t):
                 d.ellipse([x - r, y - r * 3, x + r, y + r * 3],
                           fill=(246, 220, 140, int(200 * (1 - t / 0.36))))
             img = overlay(img, layer.filter(ImageFilter.GaussianBlur(3)))
-        return paste_center(img, BACK, CARD_CX, cy)
+        return paste_center(img, back, CARD_CX, cy)
 
     spin_t = (t - SPIN_T0) / SPIN
     if spin_t < 1:                                    # 1.5 turns, decelerating
         theta = math.radians(540 * (1 - (1 - clamp(spin_t)) ** 2.4))
         c = math.cos(theta)
-        tile = BACK if c >= 0 else face
+        tile = back if c >= 0 else face
         w = max(3, round(CARD_W * abs(c)))
         lift = -26 * math.sin(math.pi * clamp(spin_t))
         img = card_shadow(img, w, CARD_CY + lift, 190)
@@ -604,24 +638,46 @@ def draw_card(img, i, t):
     return img
 
 
+def cover_dissolve(img, t):
+    """Melt the full-frame blurred cover into the stage.
+
+    A plain crossfade would leave the sharp logo and headline hanging over
+    the stage, so the cover pushes in slightly while its own blur grows
+    and it darkens: the copy dissolves first, the day's colour last, and
+    the spotlight is already there underneath. The first card launches
+    into the tail of this, as it does into the table's darkening.
+    """
+    u = smooth((t - TABLE_HOLD) / OPENING_TRANSITION)
+    zoom = 1 + 0.055 * u
+    big = TABLE.resize((round(W * zoom), round(H * zoom)), Image.Resampling.BICUBIC)
+    cover = big.crop(((big.width - W) // 2, (big.height - H) // 2,
+                      (big.width + W) // 2, (big.height + H) // 2))
+    if u > 0.02:
+        cover = cover.filter(ImageFilter.GaussianBlur(16 * u))
+    cover = ImageEnhance.Brightness(cover).enhance(1 - 0.78 * u)
+    return Image.blend(cover, img, u ** 1.15)
+
+
 def frame(t):
     if t < TABLE_HOLD:
         return TABLE.copy()
     img = draw_dust(STAGE.copy(), t)
-    starts = [FIRST + i * CYCLE for i in range(len(ITEMS))]
-    last_burst = starts[-1] + BURST_T
+    starts = STARTS
+    last_burst = starts[-1] + burst_time(len(ITEMS) - 1)
     for i, s in enumerate(starts[:-1]):               # bursts under the next card
-        img = draw_burst(img, BURSTS[i], t - s - BURST_T)
+        img = draw_burst(img, BURSTS[i], t - s - burst_time(i))
     for i, s in enumerate(starts):
         img = draw_card(img, i, t - s)
     img = draw_end(img, t - last_burst)               # last burst -> logo end card
-    if t < TABLE_HOLD + TRANSITION:                   # table darkens away
+    if t < TABLE_HOLD + OPENING_TRANSITION:           # opening leaves the stage
+        if MODE == "compilation":
+            return cover_dissolve(img, t)
         u = smooth((t - TABLE_HOLD) / TRANSITION)
         dark = ImageEnhance.Brightness(TABLE).enhance(1 - 0.92 * u)
         img = Image.blend(dark, img, u ** 1.4)
         return img
     # footnotes belong to the cards only: out as the last card bursts
-    note_a = clamp((t - TABLE_HOLD - TRANSITION) / 0.25) * clamp(1 - (t - last_burst) / 0.30)
+    note_a = clamp((t - TABLE_HOLD - OPENING_TRANSITION) / 0.25) * clamp(1 - (t - last_burst) / 0.30)
     if note_a > 0:
         img = footnotes(img, note_a)
     return img
@@ -672,16 +728,16 @@ def soundtrack():
           ("spotlight1", "machdash1", "metal-logo2", "text-impact2", "shine4", "kira2")}
     place(mix, se["spotlight1"], TABLE_HOLD + 0.12, gain=1.15)
     for i in range(len(ITEMS)):
-        s = FIRST + i * CYCLE
+        s = STARTS[i]
         place(mix, se["machdash1"], s - 0.04, gain=1.05, trim=0.62, fade_out=0.18)   # hyu
         place(mix, se["metal-logo2"], s + SPIN_T0 + SPIN - 0.02, gain=0.95, trim=0.9,
               fade_out=0.25)                                                          # spin stop
         place(mix, se["kira2"], s + SPIN_T0 + SPIN, gain=0.8, trim=0.7, fade_out=0.2)
         place(mix, se["text-impact2"], s + PRICE_T - 0.05, gain=1.15, trim=1.1,
               fade_out=0.3)                                                           # price pa
-        place(mix, se["shine4"], s + BURST_T - 0.03, gain=1.5, trim=1.25,
+        place(mix, se["shine4"], s + burst_time(i) - 0.03, gain=1.5, trim=1.25,
               fade_out=0.45)                                                          # pan, particles
-    last_burst = FIRST + (len(ITEMS) - 1) * CYCLE + BURST_T
+    last_burst = STARTS[-1] + burst_time(len(ITEMS) - 1)
     place(mix, se["metal-logo2"], last_burst + LOGO_HIT - 0.02, gain=1.0, trim=1.4,
           fade_out=0.5)                                                               # logo decided
     peak = np.max(np.abs(mix))
@@ -710,23 +766,45 @@ def _card_tile(src):
 
 
 def setup(directory):
-    global DIRECTORY, ITEMS, CHECKED, CREDIT, TOTAL
-    global STAGE, TABLE, BACK, FACES, PLATES, BURSTS, LOGO, LOGO_TARGETS
+    global DIRECTORY, ITEMS, CHECKED, CREDIT, TOTAL, MODE, STARTS
+    global OPENING_TRANSITION, FIRST_LAUNCH
+    global STAGE, TABLE, BACK, BACKS, FACES, PLATES, BURSTS, LOGO, LOGO_TARGETS
     DIRECTORY = Path(directory)
     page = json.loads((DIRECTORY / "page.json").read_text(encoding="utf-8"))
-    ITEMS = page["cards"]
-    if not ITEMS:
+    MODE = page.get("mode", "page")
+    if MODE not in ("page", "compilation"):
+        raise ValueError(f"unknown mode in page.json: {MODE!r}")
+    cards = page["cards"]
+    if not cards:
         raise ValueError("page.json has no cards")
+    # Compilation order is the renderer's promise, not the caller's:
+    # ascending buyback price, the cover's blurred card revealed last.
+    # Ties keep the caller's order. Page mode keeps page order untouched.
+    order = (sorted(range(len(cards)), key=lambda i: cards[i]["price"])
+             if MODE == "compilation" else list(range(len(cards))))
+    ITEMS = [cards[i] for i in order]
     CHECKED = page["checkedTime"]
     credit = page.get("credit", "BGM：Energy Drink／Reo")
     CREDIT = credit if credit.startswith("※2") else "※2 " + credit
-    TOTAL = FIRST + CYCLE * (len(ITEMS) - 1) + BURST_T + END_TAIL
+    OPENING_TRANSITION = COVER_TRANSITION if MODE == "compilation" else TRANSITION
+    FIRST_LAUNCH = COVER_FIRST if MODE == "compilation" else FIRST
+    STARTS = [FIRST_LAUNCH + i * CYCLE for i in range(len(ITEMS))]
+    TOTAL = STARTS[-1] + burst_time(len(ITEMS) - 1) + END_TAIL
     STAGE = stage()
-    TABLE = table_frame()
-    FACES = [_card_tile(load_image(DIRECTORY / f"{i}.img")) for i in range(len(ITEMS))]
+    TABLE = (load_image(DIRECTORY / "cover.png").resize((W, H), Image.Resampling.LANCZOS)
+             if MODE == "compilation" else table_frame())
+    FACES = [_card_tile(load_image(DIRECTORY / f"{i}.img")) for i in order]
     back_path = DIRECTORY / "back.img"
     back = load_image(back_path if back_path.exists() else ASSETS / "card-back.jpg")
     BACK = _card_tile(ImageEnhance.Sharpness(back).enhance(1.6))
+    # Per-card backs, indexed before sorting like the faces, so a mixed
+    # compilation shows each franchise its own back. Page mode never
+    # writes these files and keeps the single page back.
+    BACKS = []
+    for i in order:
+        own = DIRECTORY / f"{i}.back.img"
+        BACKS.append(_card_tile(ImageEnhance.Sharpness(load_image(own)).enhance(1.6))
+                     if own.exists() else BACK)
     PLATES = [price_plate(it) for it in ITEMS]
     BURSTS = [make_burst(100 + i) for i in range(len(ITEMS))]
     # End-card logo: gold "買取 トレカ満満" from the original Illustrator
