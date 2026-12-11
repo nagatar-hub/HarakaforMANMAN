@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { Database, PickupCompilation } from '@haraka/shared';
+import { COMPILATION_PART_BYTES, compilationPartPath, type Database, type PickupCompilation } from '@haraka/shared';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { HARAKA_IMAGES_BUCKET, downloadFromStorage, downloadTemplateAsset } from '../lib/asset-storage.js';
 import { prepareTokyoRenderableCards } from '../lib/tokyo-renderable-cards.js';
@@ -67,11 +67,21 @@ export async function runPickupCompilation(db: Db, editionId?: string, requestId
     }
     const {result,video,cover} = await compilationFiles(cards,edition.checked_at,sourceDate);
     const bucket = db.storage.from(HARAKA_IMAGES_BUCKET);
-    for (const [name,content,type] of [[result.coverFile,cover,'image/png'],[result.videoFile,video,'video/mp4']] as const) {
-      // Identical renders may reuse an existing content-addressed asset.
-      const {error} = await bucket.upload('stores/'+STORE_NAME+'/store-pickups/'+editionId+'/'+name,content,
-        {contentType:type,upsert:true});
+    const prefix = 'stores/' + STORE_NAME + '/store-pickups/' + editionId + '/';
+    const upload = async (key: string, bytes: Buffer, contentType: string) => {
+      const {error} = await bucket.upload(key, bytes, { contentType, upsert: true });
       if (error) throw error;
+    };
+    await upload(prefix + result.coverFile, cover, 'image/png');
+    if (video.length <= COMPILATION_PART_BYTES) {
+      await upload(prefix + result.videoFile, video, 'video/mp4');
+    } else {
+      // Keep the encoded bytes intact. Publish the manifest only after the last part is durable.
+      for (let offset = 0; offset < video.length; offset += COMPILATION_PART_BYTES) {
+        const key = compilationPartPath(prefix + result.videoFile, offset / COMPILATION_PART_BYTES);
+        await upload(key, video.subarray(offset, offset + COMPILATION_PART_BYTES), 'application/octet-stream');
+      }
+      result.videoStorage = { bytes: video.length, partSize: COMPILATION_PART_BYTES };
     }
     await db.from(table).update({tiktok:result, compilation_status:'ready'}).eq('id',editionId)
       .eq('compilation_id',requestId).eq('compilation_status','running').select('id').single().throwOnError();

@@ -120,6 +120,41 @@ test('動画の再生・保存・一括ZIPは公開版に記録したファイ�
   assert.equal((await storePickupRoutes.request(root + 'pickup.zip')).status, 404);
 });
 
+test('分割保存したMP4は元のバイト列のまま全体・シーク・ダウンロード・ZIPで配信する', async t => {
+  const { storePickupRoutes } = await import('../routes/store-pickups.js');
+  const root = '/gallery/store-pickups/' + editionId + '/';
+  const original = Buffer.from('0123456789abcdef');
+  const tiktok = {videoFile:'tiktok-0123456789abcdef.mp4',coverFile:'tiktok-1123456789abcdef.png',videoStorage:{bytes:original.length,partSize:5}};
+  const parts: number[] = [];
+  t.mock.method(globalThis,'fetch',async (input: Parameters<typeof fetch>[0])=>{
+    const u=new URL(new Request(input).url);
+    if (u.pathname.endsWith('tokyo_store_pickup_edition')) return Response.json([{...edition,tiktok}]);
+    if (!u.pathname.includes('.parts/')) return new Response('image');
+    const index=Number(u.pathname.split('/').at(-1));
+    parts.push(index);
+    return new Response(new Uint8Array(original.subarray(index*5,index*5+5)));
+  });
+  const direct=await storePickupRoutes.request(root+tiktok.videoFile+'?download=1');
+  assert.equal(direct.status,200);
+  assert.match(direct.headers.get('content-disposition')!,/attachment/);
+  assert.deepEqual(Buffer.from(await direct.arrayBuffer()),original);
+  for (const [range,expected,indices] of [
+    ['bytes=4-7','4567',[0,1]],['bytes=-3','def',[2,3]],['bytes=15-','f',[3]],['bytes=0-0','0',[0]],
+  ] as const) {
+    parts.length=0;
+    const partial=await storePickupRoutes.request(root+tiktok.videoFile,{headers:{Range:range}});
+    assert.equal(partial.status,206);
+    assert.equal(await partial.text(),expected);
+    assert.deepEqual(parts,indices);
+  }
+  for (const range of ['bytes=32-','bytes=9-4','bytes=-0']) {
+    const invalid=await storePickupRoutes.request(root+tiktok.videoFile,{headers:{Range:range}});
+    assert.equal(invalid.status,416);assert.equal(invalid.headers.get('content-range'),'bytes */16');
+  }
+  const zip=await JSZip.loadAsync(await (await storePickupRoutes.request(root+'pickup.zip?media=all')).arrayBuffer(),{checkCRC32:true});
+  assert.deepEqual(await zip.file(tiktok.videoFile)!.async('nodebuffer'),original);
+});
+
 test('まとめの動画と表紙は版に登録したファイルだけを単体保存・ZIPに含める', async t => {
   const { storePickupRoutes } = await import('../routes/store-pickups.js');
   const root = '/gallery/store-pickups/' + editionId + '/';
