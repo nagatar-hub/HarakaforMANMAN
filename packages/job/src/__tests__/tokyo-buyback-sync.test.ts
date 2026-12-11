@@ -1,6 +1,6 @@
 import { normalizeStorePricingSettings } from '@haraka/shared';
 import {
-  compareTokyoSourceProducts, runTokyoBuybackSync, tokyoDisplayPrice, tokyoProductCandidates,
+  compareTokyoSourceProducts, runTokyoBuybackSync, tokyoProductCandidates,
   type TokyoCandidate,
 } from '../jobs/tokyo-buyback-sync';
 import { blueRocketCardName, blueRocketModelNumber, blueRocketPsaCandidates } from '../lib/blue-rocket';
@@ -97,7 +97,7 @@ test('KECAK, Shinsoku and Blue Rocket compete after applying their own rates', (
   const result = compareTokyoSourceProducts([...kecak(110000), blueRocket(100000)], [OFFICIAL], SETTINGS, OBSERVED_AT);
   expect(result.products).toHaveLength(1);
   expect(result.products[0]).toMatchObject({ id: 'IAP1', name: 'カイ', image_url: 'official.jpg',
-    source_price: 110000, price_high: 100000, price_low: 100000,
+    source_price: 110000, price_high: 104000, price_low: 104000,
     selected_high_source: 'kecak', selected_low_source: 'kecak' });
   expect(result.products[0].origins.map(origin => [origin.source, origin.rawPrice])).toEqual([
     ['kecak', 110000], ['blue_rocket', 100000], ['shinsoku', 100000]]);
@@ -207,7 +207,7 @@ test('DRAGON BALL PSA keeps the exact KECAK row image and rarity with its rounde
   expect(candidates[0]).toMatchObject({ imageUrl: sourceImage, rarity: 'SCR☆☆' });
 
   const result = compareTokyoSourceProducts(candidates, [], SETTINGS, OBSERVED_AT);
-  expect(result.products[0]).toMatchObject({ source_price: 249900, price_high: 230000, price_low: 230000,
+  expect(result.products[0]).toMatchObject({ source_price: 249900, price_high: 237000, price_low: 237000,
     origins: [expect.objectContaining({ imageUrl: sourceImage, rarity: 'SCR☆☆' })] });
   const mapping = {
     provider: 'tcgmp', provider_product_id: '123', source_shinsoku_id: result.products[0].id,
@@ -225,7 +225,7 @@ test('DRAGON BALL PSA keeps the exact KECAK row image and rarity with its rounde
     products: result.products,
   } as any, [mapping], [dbCard]);
   expect(prepared).toMatchObject({ image_url: sourceImage, alt_image_url: null, rarity: 'SCR☆☆',
-    db_card_id: dbCard.id, tag: 'TOP', price_high: 230000, price_low: 230000 });
+    db_card_id: dbCard.id, tag: 'TOP', price_high: 237000, price_low: 237000 });
 });
 
 test('DRAGON BALL PSA source evidence fails closed when unsafe or conflicting, while legacy snapshots keep fallback', () => {
@@ -385,7 +385,7 @@ test('a single absurd source price is excluded from the comparison instead of be
     [{ ...OFFICIAL, price: 123000 }], SETTINGS, OBSERVED_AT);
   expect(result.products).toHaveLength(1);
   // 99,999,999 は他2社の中央値 126,500 の 790 倍。除外して KECAK 130,000 を採用する。
-  expect(result.products[0]).toMatchObject({ source_price: 130000, price_high: 120000,
+  expect(result.products[0]).toMatchObject({ source_price: 130000, price_high: 123000,
     selected_high_source: 'kecak', selected_low_source: 'kecak' });
   expect(result.products[0].origins.map(origin => [origin.source, origin.rawPrice, origin.excluded ?? false])).toEqual([
     ['kecak', 130000, false], ['blue_rocket', 99999999, true], ['shinsoku', 123000, false],
@@ -415,10 +415,23 @@ test('a lone source is judged by the absolute ceiling only, and an over-ceiling 
   expect(over.unmatched.map(row => row.reason)).toEqual(['outlier_price']);
 });
 
-test('the per-source discount rate applies exactly once to the raw source price', () => {
-  expect(tokyoDisplayPrice(100000, 'Pokemon', 'PSA10', 0.07)).toBe(93000);
-  expect(tokyoDisplayPrice(100000, 'Pokemon', 'BOX', 0.07)).toBe(93000);
-  expect(tokyoDisplayPrice(10098, 'Pokemon', 'PSA10', 0.05)).toBe(9000);
+test.each([
+  [10098, 0.05, 9000],
+  [100000, 0.07, 93000],
+  [141780, 0.02, 138000],
+  [1250000, 0.02, 1225000],
+])('Tokyo floors the discounted %i yen quote to whole thousands at every price level', (raw, rate, expected) => {
+  const settings = normalizeStorePricingSettings({
+    tokyo_source_discount_rates: { blue_rocket: { high: rate, low: rate } },
+  });
+  for (const productType of ['PSA10', 'BOX'] as const) {
+    const candidate = { ...blueRocket(raw), productType, shopQuotes: [{ shopId: 11, rawPrice: raw }] };
+    const result = compareTokyoSourceProducts([candidate], [], settings, OBSERVED_AT);
+    expect(result.products[0]).toMatchObject({
+      price_high: expected, price_low: expected,
+      origins: [{ highPrice: expected, lowPrice: expected, shopQuotes: [{ highPrice: expected, lowPrice: expected }] }],
+    });
+  }
 });
 
 test('Blue Rocket labels keep only the card name and a usable model number', () => {

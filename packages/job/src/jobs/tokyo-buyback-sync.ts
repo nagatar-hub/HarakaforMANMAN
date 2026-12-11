@@ -2,7 +2,7 @@ import { RunIssues, exclude, type ReportIssue } from '../lib/run-issues.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
-  calculateBoxPriceHigh, calculateBuyPriceHigh, isBuiltInOrderListExclusion,
+  calculateBoxPriceHigh as discountedPriceInThousands, isBuiltInOrderListExclusion,
   normalizeStorePricingSettings, postalProductIdentity, tokyoBoxAliasName, tokyoBusinessDate,
   fetchShinsokuPostalProducts, TOKYO_PRICE_SOURCES, validateTokyoSourceDiscountRates, validateTokyoOutlierGuard,
   validateTokyoPriceMaxAgeDays,
@@ -71,10 +71,9 @@ export function calculateTokyoExtorecaBoxPrice(shinsokuPrice: number, requestedP
     || !Number.isSafeInteger(requestedPrice) || requestedPrice <= 0 || requestedPrice > MAX_PRICE) {
     return null;
   }
-  const finalPrice = requestedPrice * 100 >= shinsokuPrice * 115
-    ? Math.floor(requestedPrice / 110) * 100
-    : Math.floor(requestedPrice * 10 / 1035) * 100;
-  return finalPrice > 0 ? finalPrice : null;
+  // One thousand yen of buyback costs 1,100 or 1,035 yen at the respective margin.
+  const divisor = requestedPrice * 100 >= shinsokuPrice * 115 ? 1100 : 1035;
+  return Math.floor(requestedPrice / divisor) * 1000;
 }
 /** 業務日から見た元価格の経過日数。未来日や解釈不能な値は null。 */
 const priceAgeDays = (value: string | null | undefined, businessDate: string): number | null => {
@@ -306,8 +305,8 @@ export function compareTokyoSourceProducts(candidates: TokyoCandidate[], shinsok
       const { matchName: _matchName, shopQuotes, ...origin } = candidate;
       const comparePrice = (rawPrice: number): ComparedPrice => ({
         rawPrice,
-        highRate: rates.high, highPrice: tokyoDisplayPrice(rawPrice, candidate.franchise as Franchise, candidate.productType, rates.high),
-        lowRate: rates.low, lowPrice: tokyoDisplayPrice(rawPrice, candidate.franchise as Franchise, candidate.productType, rates.low),
+        highRate: rates.high, highPrice: discountedPriceInThousands(rawPrice, rates.high),
+        lowRate: rates.low, lowPrice: discountedPriceInThousands(rawPrice, rates.low),
       });
       return [{ ...origin, ...comparePrice(candidate.sourcePrice),
         ...(shopQuotes ? { shopQuotes: shopQuotes.map(quote => ({ shopId: quote.shopId, ...comparePrice(quote.rawPrice) })) } : {}) }];
@@ -332,13 +331,15 @@ export function compareTokyoSourceProducts(candidates: TokyoCandidate[], shinsok
         extoreca.lowPrice = marginPrice;
       }
     }
-    const eligible = compared.filter(origin => origin.highPrice > 0);
+    // A valid margin price is binding, including when it rounds below the minimum listing price.
+    const priceCandidates = marginPrice !== null && extoreca ? [extoreca] : compared;
+    const eligible = priceCandidates.filter(origin => origin.highPrice > 0);
     if (!eligible.length) {
       unmatched.push(...group.map(candidate => ({ candidate, reason: 'zero_after_discount' as const })));
       continue;
     }
     // 対象BOXはExtoreca利益率価格を採用し、それ以外は従来どおり減額後の最高額を採用する。
-    const high = marginPrice !== null && extoreca ? extoreca : eligible.reduce((winner, origin) => origin.highPrice > winner.highPrice
+    const high = eligible.reduce((winner, origin) => origin.highPrice > winner.highPrice
       || (origin.highPrice === winner.highPrice && origin.rawPrice > winner.rawPrice) ? origin : winner);
     const low = high;
     const canonical = bySource.get('shinsoku')?.[0] ?? bySource.get('kecak')?.[0] ?? compared[0];
@@ -516,9 +517,9 @@ export async function buildTokyoBuybackSnapshot(db: SupabaseClient, now = new Da
       matched_count: result.products.length, unmatched_count: result.unmatched.length, unmatched: result.unmatched } }, products: result.products };
 }
 
-export function tokyoDisplayPrice(price: number, _franchise: Franchise, type: 'PSA10' | 'BOX', discountRate: number): number {
-  return type === 'BOX' ? calculateBoxPriceHigh(price, discountRate)
-    : Math.floor(calculateBuyPriceHigh(price, discountRate) / 1_000) * 1_000;
+/** Keep the price helper available to callers of the deployed sync module. */
+export function tokyoDisplayPrice(price: number, _franchise: Franchise, _type: 'PSA10' | 'BOX', discountRate: number): number {
+  return discountedPriceInThousands(price, discountRate);
 }
 
 export async function runTokyoBuybackSync(options: { dryRun?: boolean } = {}) {
