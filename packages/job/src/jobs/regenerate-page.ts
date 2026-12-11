@@ -18,6 +18,7 @@ import { downloadDriveFile, downloadImagesWithConcurrency } from '../lib/google-
 import { downloadTemplateAsset } from '../lib/asset-storage.js';
 import { makeBoxLayout } from '../lib/box-layout.js';
 import { isBoxRow } from '../lib/box-row.js';
+import { isBoxPageLabel } from '../lib/tokyo-store-box-layout.js';
 import { fetchSheetValues } from '../lib/google-sheets.js';
 import { loadStorePricingSettings } from '../lib/pricing-settings.js';
 import { getRequiredEnvOrSecret } from '../lib/env.js';
@@ -49,12 +50,13 @@ import type {
   LayoutTemplateRow,
   Franchise,
 } from '@haraka/shared';
-import { FRANCHISE_STORAGE_SLUG } from '@haraka/shared';
+import { FRANCHISE_STORAGE_SLUG, TOKYO_BOOST_BOX_LABEL } from '@haraka/shared';
 
 type RunRow = Database['public']['Tables']['run']['Row'];
 type OwnedPageRun = Pick<RunRow, 'id' | 'started_at' | 'order_list_import_id'> & { tokyo_snapshot_id?: string | null };
 
 const LABEL_MAP: Record<string, string> = {
+  [TOKYO_BOOST_BOX_LABEL]: 'extoreca-box',
   'ピカチュウ': 'pikachu',
   'イーブイ': 'eevee',
   'リザードン': 'charizard',
@@ -288,7 +290,7 @@ async function _runRegeneratePage(
   // ---- 4. アセットダウンロード ----
 
   const label = page.page_label ?? '';
-  const isBOX = label === 'BOX' || label.startsWith('BOX-');
+  const isBOX = isBoxPageLabel(label);
   const layout: LayoutConfig = layoutTemplate?.layout_config ?? (isBOX ? makeBoxLayout(profileLayout) : profileLayout);
 
   // layout_config に BOX用テンプレートID が埋め込まれている場合がある

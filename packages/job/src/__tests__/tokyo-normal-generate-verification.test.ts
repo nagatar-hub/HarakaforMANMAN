@@ -220,15 +220,37 @@ test.each([
   })));
   const tables: Record<string, any[]> = { run: [{ id: runId, store, status: 'running', generate_claim_token: token,
     started_at: '2026-09-07T01:23:45.000Z',
-    plan_done_at: '2026-09-07T00:00:00Z', generate_done_at: null, tokyo_snapshot_id: tokyo ? 'snapshot' : null, order_list_import_id: 'import' }],
+    plan_done_at: '2026-09-07T00:00:00Z', generate_done_at: null, tokyo_snapshot_id: tokyo ? mockPostalSnapshot.snapshotId : null, order_list_import_id: 'import' }],
     order_list_import: [{ id: 'import', store, business_date: tokyo ? '2026-09-06' : '2026-09-07' }],
-    tokyo_buyback_snapshot: tokyo ? [{ id: 'snapshot', store, business_date: '2026-09-07' }] : [],
+    tokyo_buyback_snapshot: tokyo ? [{ id: mockPostalSnapshot.snapshotId, store, business_date: '2026-09-07' }] : [],
     prepared_card: prepared, generated_page: [], layout_template: layouts, rule: rules,
     asset_profile: FRANCHISES.map(franchise => ({ franchise, store, total_slots: 30, grid_cols: 6,
       template_box_storage_path: 'legacy-template', card_back_box_storage_path: 'legacy-back',
       price_format: '¥{price}', font_family: 'Arial', layout_config: { ...geometry,
         rowsBOX: Array.from({ length: 5 }, (_, n) => ({ cardY: 5 + n * 140, priceHighY: 100 + n * 140, priceLowY: 130 + n * 140 })) } })),
   };
+  // The same selected source controls store and postal membership even with different printed prices.
+  // Other-box, PSA, and prior-snapshot quotes must not select the dedicated template.
+  const boostCase = tokyo && boxPriceLowEnabled;
+  if (boostCase) {
+    const pokemon = prepared.find(card => card.franchise === 'Pokemon' && card.tag === 'BOX')!;
+    const base = layouts.find(layout => layout.id === 'Pokemon-box')!;
+    for (const kind of ['store', 'postal']) tables.layout_template.push({
+      ...base, id: kind + '-boost', kind, slug: 'extoreca_boost_box_30', template_storage_path: 'extoreca-template',
+    });
+    tables.tokyo_buyback_product = products.map(product => ({
+      ...product, snapshot_id: mockPostalSnapshot.snapshotId, origins: [{source:'extoreca'}],
+      selected_high_source: product.id === pokemon.source_shinsoku_id || product.product_type === 'psa' ? 'extoreca' : 'shinsoku',
+    }));
+    tables.tokyo_buyback_product.push(...products.filter(product => product.franchise !== 'Pokemon')
+      .map(product => ({ ...product, snapshot_id: 'previous', selected_high_source: 'extoreca' })));
+    mockPostalSnapshot.boxBuybackEnabled = true;
+    mockPostalSnapshot.products.push({
+      sourceId: pokemon.source_shinsoku_id, franchise: pokemon.franchise, productType: 'BOX', name: pokemon.card_name,
+      modelNumber: pokemon.list_no, imageUrl: 'https://local.invalid/postal.png',
+      priceHigh: pokemon.price_high! + 700, priceLow: pokemon.price_low! - 500,
+    });
+  }
   const boundary = database(tables); mockDb = boundary.db;
   const downloadImages = require('../lib/google-drive').downloadImagesWithConcurrency;
   // Reproduce the incident: store images are usable, but the postal URL is unavailable.
@@ -258,10 +280,19 @@ test.each([
           expect(page.tokyo_store_rendered.cards[id]).toEqual({ high: item.price_high, low });
         }
       }
-      expect(postalPages).toHaveLength(FRANCHISES.length);
+      expect(postalPages).toHaveLength(FRANCHISES.length + Number(boostCase));
       expect(postalPages.every(page => page.status === 'generated' && page.peleka_snapshot?.fingerprint === 'a'.repeat(32))).toBe(true);
-      expect(postalPages.flatMap(page => page.card_ids).sort()).toEqual(prepared.filter(card => card.grade === 'PSA10').map(card => card.id).sort());
-      expect(postalPages.flatMap(page => page.peleka_snapshot.products).every((product: any) => product.productType === 'PSA10')).toBe(true);
+      expect(postalPages.flatMap(page => page.card_ids).sort()).toEqual(prepared.filter(card => card.grade === 'PSA10'
+        || boostCase && card.franchise === 'Pokemon').map(card => card.id).sort());
+      if (boostCase) {
+        const pokemon = prepared.find(card => card.tag === 'BOX' && card.franchise === 'Pokemon')!;
+        for (const kind of ['store', 'postal']) {
+          expect(tables.generated_page.filter(page => page.kind === kind && page.page_label === '強化BOX買取表'))
+            .toEqual([expect.objectContaining({layout_template_id: kind + '-boost', card_ids: [pokemon.id]})]);
+        }
+      } else {
+        expect(postalPages.flatMap(page => page.peleka_snapshot.products).every((product: any) => product.productType === 'PSA10')).toBe(true);
+      }
       expect(storePages.filter(page => page.page_label === '保存したタググループ')).toHaveLength(FRANCHISES.length);
       for (const card of prepared.filter(card => card.grade === 'PSA10')) {
         expect(storePages.find(page => page.card_ids.includes(card.id)).page_label).toBe('保存したタググループ');
@@ -289,30 +320,30 @@ test.each([
       const card = params.cards[0];
       const postal = Boolean(card.pelekaProduct);
       expect(params.dateText).toBe('09/07');
-      expect(params.skipPriceLow).toBe(card.tag !== 'BOX');
+      expect(params.skipPriceLow).toBe(postal || card.tag !== 'BOX');
       expect(params.priceLowText).toBe(!postal && tokyo && card.tag === 'BOX' && !boxPriceLowEnabled ? '-' : undefined);
       const storePrice = products.find(product => product.id === card.source_shinsoku_id)!.price_high;
       expect(card.price_high).toBe(postal ? storePrice + 700 : storePrice);
       if (card.tag === 'BOX') {
         expect(params.layout.rows[0].cardY).toBe(tokyo ? 17 : 24);
         expect(params.layout.rows[0].priceLowY - params.layout.rows[0].priceHighY).toBe(30);
-        expect(card.price_low).toBe(['DRAGON BALL', 'WEISS SCHWARZ'].includes(card.franchise) ? 69000 : 68000);
+        expect(card.price_low).toBe((['DRAGON BALL', 'WEISS SCHWARZ'].includes(card.franchise) ? 69000 : 68000) - (postal ? 500 : 0));
         const png = await composePage.mock.results[index].value;
         const pixels = await sharp(png).extract({ left: 0, top: tokyo ? 130 : 114, width: 100, height: 30 }).removeAlpha().raw().toBuffer();
         let bluePixels = 0;
         for (let offset = 0; offset < pixels.length; offset += 3) {
           if (pixels[offset + 2] > pixels[offset] + 40 && pixels[offset + 2] > pixels[offset + 1] + 20) bluePixels++;
         }
-        expect(bluePixels).toBeGreaterThan(5);
+        if (!postal) expect(bluePixels).toBeGreaterThan(5);
       }
       expect(params.totalSlots).toBe(card.tag === 'BOX' ? 30 : 24);
     }
-    expect(boundary.uploads).toHaveLength(products.length + (tokyo ? FRANCHISES.length : 0));
+    expect(boundary.uploads).toHaveLength(products.length + (tokyo ? FRANCHISES.length : 0) + Number(boostCase));
     for (const upload of boundary.uploads) {
       expect(upload.path).toContain(`generated/${store}/`);
       expect((await sharp(upload.image).metadata()).format).toBe('png');
     }
-    if (tokyo && !sheetFailure && !sheetDisabled && !boxPriceLowEnabled) {
+    if (tokyo && !sheetFailure && !sheetDisabled) {
       const { runGeneratePelekaPostal } = require('../jobs/generate-peleka-postal');
       process.env.PELEKA_CATALOG_REVISION = '1'; process.env.EXPECTED_BUSINESS_DATE = '2026-09-07';
       tables.run[0].tokyo_snapshot_id = mockPostalSnapshot.snapshotId;
@@ -341,7 +372,14 @@ test.each([
       expect(JSON.stringify({ run: tables.run, cards: tables.prepared_card, pages: tables.generated_page })).toBe(before);
       await runGeneratePelekaPostal();
       expect(mockDb.rpc).toHaveBeenCalledTimes(1);
-      expect(tables.generated_page.filter(page => page.kind === 'postal')).toHaveLength(FRANCHISES.length);
+      const refreshedPostal = tables.generated_page.filter(page => page.kind === 'postal');
+      expect(refreshedPostal).toHaveLength(FRANCHISES.length + Number(boostCase));
+      if (boostCase) {
+        expect(refreshedPostal.find(page => page.page_label === '強化BOX買取表')).toMatchObject({
+          layout_template_id: 'postal-boost',
+          card_ids: [prepared.find(card => card.grade === '未開封BOX' && card.franchise === 'Pokemon')!.id],
+        });
+      }
       expect(JSON.stringify({ run: tables.run, cards: tables.prepared_card,
         pages: tables.generated_page.filter(page => page.kind === 'store') })).toBe(before);
       expect(require('../lib/peleka-catalog').publishCurrentTokyoPelekaCatalog.mock.calls.length).toBe(publishCalls);

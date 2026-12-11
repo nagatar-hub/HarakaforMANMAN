@@ -113,7 +113,7 @@ function replayBaseline(value: unknown): Row {
 export function sanitizeTokyoRepairInput(stage: Capture['stage'], input: Row): Row {
   if (stage === 'generate_plan') return {
     cards: rows(input.cards, row => pick(row, ['id', 'source_shinsoku_id', 'franchise', 'card_name', 'grade', 'list_no',
-      'tag', 'price_high', 'price_low', 'image_url', 'alt_image_url'])),
+      'tag', 'price_high', 'price_low', 'image_url', 'alt_image_url', 'tokyoExtorecaBox'])),
     layouts: rows(input.layouts, row => pick(row, ['id', 'store', 'kind', 'franchise', 'slug', 'is_active', 'is_default', 'total_slots', 'priority'])),
     rules: rows(input.rules, row => pick(row, ['id', 'store', 'franchise', 'tag_pattern', 'match_type', 'behavior', 'priority', 'group_key'])),
   };

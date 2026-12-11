@@ -53,7 +53,9 @@ test.each([
       process.env.STORE_NAME = store; process.env.PAGE_ID = 'page';
       const layout = { rows: [], priceBoxWidth: 100, priceBoxHeight: 20, cardFit: 'contain' };
       const card = { id: 'card', run_id: 'run', card_name: '[BOX]テスト', grade: 'BOX', tag: 'BOX', price_high: 9300, price_low: 1111 };
-      const page = { id: 'page', run_id: 'run', kind: 'store', franchise: 'Pokemon', layout_template_id: 'box-layout', card_ids: ['card'], page_label: 'BOX', page_index: 0 };
+      const boosted = !legacy && boxPriceLowEnabled;
+      const templateSlug = boosted ? 'extoreca_boost_box_30' : 'box_30';
+      const page = { id: 'page', run_id: 'run', kind: 'store', franchise: 'Pokemon', layout_template_id: 'box-layout', card_ids: ['card'], page_label: boosted ? '強化BOX買取表-2' : 'BOX', page_index: 0 };
       mockDb = {
         from: (table: string) => {
           let single = false, updating = false;
@@ -62,8 +64,8 @@ test.each([
             : table === 'generated_page' ? page : table === 'prepared_card' ? [card]
               : table === 'order_list_import' ? { business_date: '2026-09-07' }
                 : table === 'asset_profile' ? [{ layout_config: layout, total_slots: 30, template_box_storage_path: 'wrong-legacy-template' }]
-                  : table === 'layout_template' ? { id: 'box-layout', franchise: 'Pokemon', slug: 'box_30', grid_cols: 6, total_slots: 30,
-                    template_storage_path: 'tokyo/box_30.png', card_back_storage_path: 'tokyo/box-back.png', layout_config: layout } : null,
+                  : table === 'layout_template' ? { id: 'box-layout', franchise: 'Pokemon', slug: templateSlug, grid_cols: 6, total_slots: 30,
+                    template_storage_path: 'tokyo/' + templateSlug + '.png', card_back_storage_path: 'tokyo/box-back.png', layout_config: layout } : null,
             error: saveFailure && updating && table === 'generated_page' ? { message: 'save boundary failed' } : null });
           for (const method of ['select', 'eq', 'in', 'limit', 'returns', 'update']) query[method] = () => query;
           query.update = () => { updating = true; return query; };
@@ -94,7 +96,7 @@ test.each([
       expect(rendered.cards[0].price_low).toBe(1111);
       expect(rendered.requireCardImages).toBe(!legacy);
       expect(rendered.layout).toBe(layout);
-      expect(mockDownload).toHaveBeenCalledWith(expect.objectContaining({ storagePath: 'tokyo/box_30.png' }));
+      expect(mockDownload).toHaveBeenCalledWith(expect.objectContaining({ storagePath: 'tokyo/' + templateSlug + '.png' }));
       expect(mockDownload).toHaveBeenCalledWith(expect.objectContaining({ storagePath: 'tokyo/box-back.png' }));
       expect(mockCatalogPublish).toHaveBeenCalledTimes(legacy ? 0 : 1);
     }

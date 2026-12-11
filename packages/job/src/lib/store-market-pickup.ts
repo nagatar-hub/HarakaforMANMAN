@@ -1,4 +1,4 @@
-import { FRANCHISES, planTokyoBoxPages, type Franchise, type LayoutTemplateRow, type PreparedCardRow } from '@haraka/shared';
+import { FRANCHISES, planTokyoBoxPages, tokyoLayoutType, type Franchise, type LayoutTemplateRow, type PreparedCardRow } from '@haraka/shared';
 import type { StoreQuote } from './store-pickup-quotes.js';
 
 export type PickupOffer = {
@@ -100,7 +100,7 @@ export function planStorePickup(offers: PickupOffer[], layouts: LayoutTemplateRo
     for (const group of groups) {
       const box = isBox(group[0].card);
       const candidates = layouts.filter(l => l.store === 'manman-akihabara' && l.kind === 'store' && l.franchise === franchise
-        && l.is_active && l.total_slots > 0 && l.slug.startsWith('box_') === box)
+        && l.is_active && l.total_slots > 0 && tokyoLayoutType(l.slug) === (box ? 'BOX' : 'PSA10'))
         .sort((a, b) => a.total_slots - b.total_slots || (b.priority ?? 0) - (a.priority ?? 0));
       if (!candidates.length) throw new Error('店頭テンプレート不足: ' + franchise + ' ' + group[0].category);
       if (box) {

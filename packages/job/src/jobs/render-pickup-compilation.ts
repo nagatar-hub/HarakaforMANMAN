@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { COMPILATION_PART_BYTES, compilationPartPath, type Database, type PickupCompilation } from '@haraka/shared';
+import { COMPILATION_PART_BYTES, compilationPartPath, tokyoLayoutType, type Database, type PickupCompilation } from '@haraka/shared';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { HARAKA_IMAGES_BUCKET, downloadFromStorage, downloadTemplateAsset } from '../lib/asset-storage.js';
 import { prepareTokyoRenderableCards } from '../lib/tokyo-renderable-cards.js';
@@ -48,7 +48,7 @@ export async function runPickupCompilation(db: Db, editionId?: string, requestId
           const {data: layouts} = await db.from('layout_template').select('slug,total_slots,priority,card_back_storage_path')
             .eq('store',STORE_NAME).eq('kind','store').eq('is_active',true).eq('franchise',page.franchise)
             .gte('total_slots',ids.length).order('total_slots').order('priority',{ascending:false,nullsFirst:false}).throwOnError();
-          const layout = layouts.find(row=>row.slug.startsWith('box_') === (page.grade === 'BOX'));
+          const layout = layouts.find(row => tokyoLayoutType(row.slug) === (page.grade === 'BOX' ? 'BOX' : 'PSA10'));
           if (!layout) throw Error('作品別の店頭テンプレートが見つかりません');
           const {data:profile} = await db.from('asset_profile').select('card_back_image')
             .eq('store',STORE_NAME).eq('franchise',page.franchise).single().throwOnError();

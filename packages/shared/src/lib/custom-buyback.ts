@@ -1,4 +1,4 @@
-import { planTokyoBoxPages } from './tokyo-box-layout.js';
+import { planTokyoBoxPages, tokyoLayoutType } from './tokyo-box-layout.js';
 import type { CustomBuybackProductType, LayoutTemplateRow, PreparedCardRow } from '../types/database.js';
 
 export const CUSTOM_BUYBACK_MAX_ITEMS = 400;
@@ -74,7 +74,7 @@ export function selectCustomLayoutCombination<L extends CustomLayoutCandidate>(
   if (itemCount <= 0) return [];
   const active = candidates.filter((layout) => layout.is_active && layout.total_slots > 0);
   if (active.length === 0) return null;
-  const eligible = active.filter(layout => layout.slug.startsWith('box_') === (productType === 'box'));
+  const eligible = active.filter(layout => tokyoLayoutType(layout.slug) === (productType === 'box' ? 'BOX' : 'PSA10'));
   if (eligible.length === 0) return null;
 
   const bySlot = new Map<number, L>();
@@ -116,7 +116,7 @@ export function planCustomBuybackPages<L extends CustomLayoutCandidate>(
   store?: string,
 ): CustomPagePlan<L>[] | null {
   if (store === 'manman-akihabara' && productType === 'box' && itemIds.length) {
-    const box = candidates.filter(layout => layout.is_active && layout.total_slots > 0 && layout.slug.startsWith('box_'));
+    const box = candidates.filter(layout => layout.is_active && layout.total_slots > 0 && tokyoLayoutType(layout.slug) === 'BOX');
     if (!box.length) return null;
     return planTokyoBoxPages(itemIds, box).map(({ layout, items }, pageIndex) => ({ pageIndex, layout, itemIds: items }));
   }
