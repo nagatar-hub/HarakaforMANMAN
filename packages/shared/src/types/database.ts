@@ -1,3 +1,4 @@
+import type { PickupCompilation } from '../lib/pickup-compilation.js';
 import type { Franchise } from './franchise.js';
 
 export type LayoutConfig = {
@@ -742,10 +743,12 @@ export type Database = {
       };
       tokyo_store_pickup_edition: {
         Row: { id: string; store: string; run_id: string; business_date: string; checked_at: string;
-          published_at: string; manifest: Record<string, unknown>; reference_prices: Record<string, unknown> };
+          published_at: string; manifest: Record<string, unknown>; reference_prices: Record<string, unknown>;
+          compilation_id: string | null; compilation_status: string | null; compilation_started_at: string | null; tiktok: PickupCompilation | null };
         Insert: { id: string; run_id: string; business_date: string; checked_at: string;
-          manifest: Record<string, unknown>; reference_prices: Record<string, unknown> };
-        Update: never;
+          manifest: Record<string, unknown>; reference_prices: Record<string, unknown>;
+          compilation_id?: string; compilation_status?: string; compilation_started_at?: string };
+        Update: { compilation_id?: string; compilation_status?: string; compilation_started_at?: string; tiktok?: PickupCompilation };
         Relationships: [];
       };
       layout_template: {

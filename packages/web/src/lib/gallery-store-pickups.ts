@@ -26,6 +26,8 @@ type PublishedPickup = PickupCopyBlock & {
 };
 
 export type PickupEdition = {
+  compilationStatus?: 'queued' | 'running' | 'failed' | 'ready';
+  tiktok?: { videoFile: string; coverFile: string; videoCredit: string; cardIds: string[] };
   editionId: string;
   date: string;
   runId: string;

@@ -12,6 +12,7 @@ function getClient(): JobsClient {
 
 export interface ExecuteJobOptions {
   env?: Record<string, string>;
+  taskCount?: number;
 }
 
 export interface ExecuteJobResult {
@@ -36,7 +37,7 @@ export async function executeCloudRunJob(
   const [operation] = await client.runJob({
     name,
     overrides: envOverrides.length > 0
-      ? { containerOverrides: [{ env: envOverrides }] }
+      ? { ...(options.taskCount ? { taskCount: options.taskCount } : {}), containerOverrides: [{ env: envOverrides }] }
       : undefined,
   });
 

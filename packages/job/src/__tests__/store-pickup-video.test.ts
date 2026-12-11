@@ -1,6 +1,6 @@
 import { access, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { renderStorePickupVideo, PICKUP_VIDEO_CREDIT } from '../lib/store-pickup-video.js';
+import { renderPickupCompilation, renderStorePickupVideo, PICKUP_VIDEO_CREDIT } from '../lib/store-pickup-video.js';
 
 jest.mock('node:child_process', () => ({ execFile: jest.fn() }));
 const encode: jest.Mock = require('node:child_process').execFile;
@@ -34,6 +34,33 @@ test('passes the current sheet, back, price pairs in page order and JST clock to
   });
   expect(await renderStorePickupVideo(input)).toEqual(Buffer.from('finished MP4'));
   await expect(access(directory)).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+test('compiles the edited membership and amounts in stable ascending order with the last tied maximum on the cover', async () => {
+  const cards = [
+    { id: 'retained', price: 80000, reference: 75000, image: Buffer.from('first') },
+    { id: 'added', price: 5000, reference: 4000, image: Buffer.from('second'), cardBack: input.cardBack },
+    { id: 'adjusted', price: 80000, reference: 62000, image: Buffer.from('third') },
+  ];
+  encode.mockImplementation((_python, [script, first, date, target], _options, callback) => {
+    (async () => {
+      if (script.endsWith('cover.py')) {
+        expect(await readFile(first)).toEqual(cards[2].image);
+        expect(date).toBe('2026-12-10');
+        await writeFile(target, 'cover');
+      } else {
+        const page = JSON.parse(await readFile(join(first,'page.json'),'utf8'));
+        expect(page).toEqual({ mode:'compilation', checkedTime:'00:05', credit:PICKUP_VIDEO_CREDIT,
+          cards:[cards[1],cards[0],cards[2]].map(({price,reference})=>({price,reference})) });
+        expect(await readFile(join(first,'0.back.img'))).toEqual(input.cardBack);
+        await expect(access(join(first,'1.back.img'))).rejects.toMatchObject({code:'ENOENT'});
+        await writeFile(join(first,'video.mp4'),'video');
+      }
+    })().then(()=>callback(null,''),callback);
+  });
+  const out = await renderPickupCompilation(cards,input.checkedAt,'2026-12-10');
+  expect(out).toEqual({video:Buffer.from('video'),cover:Buffer.from('cover'),cardIds:['added','retained','adjusted'],
+    highestCardId:'adjusted',highestPrice:80000});
 });
 
 test('cleans incomplete files when encoding fails and passes through the failure', async () => {
