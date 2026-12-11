@@ -142,10 +142,10 @@ test('publishes both eligible branches to Peleka while keeping the Haraka store 
   const payload = await buildCurrentTokyoPelekaCatalog(db, 'run');
   expect(payload.products[0].priceHigh).toBe(product.price_high);
   expect(payload.products[0].pricingSources.find(origin => origin.source === 'blue_rocket')).toEqual({
-    source: 'blue_rocket', rawPrice: 125000, baselineHighRate: .1, baselineHighPrice: 110000,
-    baselineLowRate: .1, baselineLowPrice: 110000, shopQuotes: [
-      { shopId: 11, rawPrice: 125000, baselineHighRate: .1, baselineHighPrice: 110000, baselineLowRate: .1, baselineLowPrice: 110000 },
-      { shopId: 73, rawPrice: 120000, baselineHighRate: .1, baselineHighPrice: 100000, baselineLowRate: .1, baselineLowPrice: 100000 },
+    source: 'blue_rocket', rawPrice: 125000, baselineHighRate: .1, baselineHighPrice: 112000,
+    baselineLowRate: .1, baselineLowPrice: 112000, shopQuotes: [
+      { shopId: 11, rawPrice: 125000, baselineHighRate: .1, baselineHighPrice: 112000, baselineLowRate: .1, baselineLowPrice: 112000 },
+      { shopId: 73, rawPrice: 120000, baselineHighRate: .1, baselineHighPrice: 108000, baselineLowRate: .1, baselineLowPrice: 108000 },
     ],
   });
 });
@@ -296,7 +296,7 @@ test('an Extoreca tab failure is explicit while the other tab joins the comparis
     { id: 'sheet:psa10:2', name: 'カイ', modelNumber: '236/172', price: 140000, productType: 'PSA10' },
   ]);
   const result = await buildTokyoBuybackSnapshot(database(), now);
-  expect(result.products[0]).toMatchObject({ source_price: 140000, selected_high_source: 'extoreca', price_high: 120000 });
+  expect(result.products[0]).toMatchObject({ source_price: 140000, selected_high_source: 'extoreca', price_high: 126000 });
   expect(result.snapshot.report.extoreca).toMatchObject({ box: { error: expect.stringContaining('HTTP 503') }, psa: { used: 1 } });
 });
 

@@ -104,7 +104,7 @@ test('a matched Pokemon BOX uses the Extoreca margin price and keeps both raw so
     name: 'テストBOX', modelNumber: null, productType: 'BOX', price: 99000, imageUrl: null }],
   normalizeStorePricingSettings({ tokyo_source_discount_rates: { extoreca: { high: 0.99, low: 0.99 } } }),
   '2026-10-19T00:00:00Z');
-  expect(result.products[0]).toMatchObject({ source_price: 100000, price_high: 96600, price_low: 96600,
+  expect(result.products[0]).toMatchObject({ source_price: 100000, price_high: 96000, price_low: 96000,
     selected_high_source: 'extoreca', selected_low_source: 'extoreca' });
   expect(result.products[0].origins.map(origin => [origin.source, origin.rawPrice])).toEqual([
     ['blue_rocket', 150000], ['extoreca', 100000], ['shinsoku', 99000],
@@ -113,19 +113,19 @@ test('a matched Pokemon BOX uses the Extoreca margin price and keeps both raw so
     highPrice: 135000,
   });
   const extorecaOrigin = result.products[0].origins.find(origin => origin.source === 'extoreca')!;
-  expect(extorecaOrigin).toMatchObject({ highPrice: 96600, lowPrice: 96600 });
-  expect(extorecaOrigin.highRate).toBeCloseTo(0.034);
-  expect(extorecaOrigin.lowRate).toBeCloseTo(0.034);
+  expect(extorecaOrigin).toMatchObject({ highPrice: 96000, lowPrice: 96000 });
+  expect(extorecaOrigin.highRate).toBeCloseTo(0.04);
+  expect(extorecaOrigin.lowRate).toBeCloseTo(0.04);
   expect(result.priceSources['shinsoku-box']).toEqual({
     source: 'extoreca', source_id: 'sheet:box:2', price: 100000,
   });
 });
 
 test.each([
-  [10000, 11499, 11100],
-  [10000, 11500, 10400],
-  [10000, 11501, 10400],
-  [23500, 30000, 27200],
+  [10000, 11499, 11000],
+  [10000, 11500, 10000],
+  [10000, 11501, 10000],
+  [23500, 30000, 27000],
 ])('uses the Oripark margin boundary shinsoku=%i requested=%i', (shinsoku, requested, expected) => {
   const result = compareTokyoSourceProducts([boxCandidate('extoreca', requested)], [{
     id: 'shinsoku-boundary', franchise: 'Pokemon', name: '境界テスト', modelNumber: null,
@@ -133,7 +133,7 @@ test.each([
   }], normalizeStorePricingSettings({}), '2026-10-19T00:00:00Z');
   expect(result.products[0]).toMatchObject({ price_high: expected, price_low: expected,
     selected_high_source: 'extoreca', selected_low_source: 'extoreca' });
-  expect(expected % 100).toBe(0);
+  expect(expected % 1000).toBe(0);
 });
 
 test.each([[0, 1000], [1000, 0], [99999901, 1000], [1000, 100000001]])(
@@ -141,8 +141,13 @@ test.each([[0, 1000], [1000, 0], [99999901, 1000], [1000, 100000001]])(
     expect(calculateTokyoExtorecaBoxPrice(shinsoku, requested)).toBeNull();
   });
 
-test('rejects a margin result rounded to zero', () => {
-  expect(calculateTokyoExtorecaBoxPrice(1000, 1)).toBeNull();
+test('omits a matched BOX when its margin price is below 1,000 yen even if another quote is positive', () => {
+  const result = compareTokyoSourceProducts([boxCandidate('extoreca', 1000)], [{
+    id: 'shinsoku-box', franchise: 'Pokemon', name: '境界テスト', modelNumber: null,
+    productType: 'BOX', price: 1400, imageUrl: null,
+  }], normalizeStorePricingSettings({}), '2026-10-19T00:00:00Z');
+  expect(result.products).toEqual([]);
+  expect(result.unmatched.map(row => row.reason)).toContain('zero_after_discount');
 });
 
 test('the margin formula is limited to Pokemon BOX with one usable Extoreca and Shinsoku reference', () => {
@@ -190,13 +195,13 @@ test('the margin price survives comparison, prepared cards and Tokyo sheet expor
   const result = { snapshot: { id: snapshotId, store: 'manman-akihabara', business_date: '2026-10-19' },
     products: compared.products } as unknown as Awaited<ReturnType<typeof buildTokyoBuybackSnapshot>>;
   const prepared = buildTokyoPreparedCards(runId, result);
-  expect(prepared[0]).toMatchObject({ price_high: 10400, price_low: 10400 });
+  expect(prepared[0]).toMatchObject({ price_high: 10000, price_low: 10000 });
   const card = { ...prepared[0], id: 'prepared-box' } as any;
   const values = buildTokyoBuybackSheetValues({
     runId, snapshotId, businessDate: '2026-10-19', importId: 'import-1', orderedCardIds: [card.id],
     cards: [card], products: [{ ...compared.products[0], snapshot_id: snapshotId }], orderListItems: [],
   });
-  expect(values[1][7]).toBe(10400);
+  expect(values[1][7]).toBe(10000);
   const peleka = buildTokyoPelekaCatalog({
     runId, snapshotId, businessDate: '2026-10-19', generatedAt: '2026-10-19T00:00:00Z',
     cards: [card as PreparedCardRow], pricingSources: new Map([['shinsoku-box', compared.products[0].origins.map(origin => ({
@@ -205,7 +210,7 @@ test('the margin price survives comparison, prepared cards and Tokyo sheet expor
     }))]]),
   });
   expect(peleka.products[0]).toMatchObject({
-    sourceId: 'shinsoku-box', priceHigh: 10400, priceLow: 10400, shinsokuPrice: 10000,
+    sourceId: 'shinsoku-box', priceHigh: 10000, priceLow: 10000, shinsokuPrice: 10000,
   });
   expect(compared.products[0].origins.find(origin => origin.source === 'shinsoku')).toMatchObject({ rawPrice: 10000 });
 });
