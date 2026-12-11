@@ -4,7 +4,11 @@ Black x gold luxury stage, deliberately different motion from the Oripark
 left-slide: buyback table thumbnail -> dark stage; per card: the back flies
 up from below, spins 1.5 turns decelerating to the face, the price pops in,
 a short hold, then card + price plate burst into gold light particles while
-the next card already launches underneath.
+the next card already launches underneath. The last card's particles do not
+just die out: they swirl back together, assemble into the gold Tereka
+Manman logo, a light sweep crosses it, the shop address and hours fade in underneath,
+and the end card holds under the spotlight while the BGM fades (no
+footnotes on the end card).
 
 Input contract (same shape as the Oripark production renderer in
 harakawebapp packages/job):  python3 render.py <directory>
@@ -16,12 +20,13 @@ harakawebapp packages/job):  python3 render.py <directory>
                              "credit": "BGM：Energy Drink／Reo",
                              "cards": [{"price": 660000, "reference": 630000}, ...]}
 Writes <directory>/video.mp4 (1080x1920, 30fps, H.264 + AAC).
-Assets (BGM/SE/card back) come from the private media/ directory or TOKYO_PICKUP_VIDEO_MEDIA_DIR.
+Assets (BGM/SE/card back/logo) come from the private media/ directory or TOKYO_PICKUP_VIDEO_MEDIA_DIR.
 
 Duration scales with the number of cards on the page: a 0.90s thumbnail,
-then one 2.90s cycle per card (4 cards = about 13.6s). Any count >= 1 works.
+then one 2.90s cycle per card, then a 3.35s end card counted from the last
+burst (4 cards = about 15.9s). Any count >= 1 works.
 BGM: Reo "Energy Drink", sliced from 14.0s of the track at decode time,
-0.7s fade-in / 0.7s fade-out, no ducking in between.
+0.7s fade-in, fade-out across the logo hold, no ducking in between.
 """
 import json
 import math
@@ -41,9 +46,17 @@ FPS = 30
 GOLD = (212, 175, 55)
 GOLD_LIGHT = (246, 226, 160)
 
+# Shop information shown under the end-card logo. Keep these together so a
+# change of address or hours is a one-place edit. The address is split over
+# two lines on purpose: on one line it would have to shrink to about 38px
+# on the 1080px frame, too small to read at a glance on a phone.
+STORE_ADDRESS_LINES = ("東京都千代田区外神田1-2-9", "ラオックス秋葉原本店4階")
+STORE_HOURS = "営業時間・買取受付 12:00〜18:00"
+
 # Page state, filled by setup() before any frame is drawn.
 DIRECTORY = ITEMS = CHECKED = CREDIT = TOTAL = None
 STAGE = TABLE = BACK = FACES = PLATES = BURSTS = None
+LOGO = LOGO_TARGETS = None
 CARD_H = 1195          # card box height: 856 wide x the standard card ratio
 
 
@@ -153,6 +166,17 @@ LAUNCH = 0.48              # fly up + overshoot settle
 SPIN_T0, SPIN = 0.48, 0.72  # 1.5 turns, decelerating
 PRICE_T = 1.32             # price pops in (no count-up)
 BURST_T = 2.55             # particle burst; next launch at 2.90 overlaps it
+
+# End card, timed from the last burst: the particles scatter, swirl back
+# together into the logo, a sweep crosses it, then it simply holds.
+END_TAIL = 3.35            # last burst to the end; logo + shop info readable ~2s
+END_CONVERGE = (0.30, 1.05)  # particles turn around and assemble the logo
+LOGO_IN = (0.72, 1.08)     # logo materialises as the particles arrive
+LOGO_HIT = 1.10            # logo decided (metal title SE)
+LOGO_SWEEP = (1.12, 1.62)  # one light sweep, same family as the card stop
+STORE_INFO_IN = (1.22, 1.62)  # address/hours rise in quietly under the sweep
+LOGO_W, LOGO_CY = 940, 735    # raised from the logo-only card to seat the shop info
+STORE_INFO_CY = 1230          # plate centre; bottom stays clear of the platform UI band
 
 CARD_W = 856
 CARD_CX, CARD_CY = 540, 762
@@ -317,6 +341,12 @@ def make_burst(seed):
     return parts
 
 
+def _burst_pos(p, t):
+    drag = (1 - math.exp(-2.6 * t)) / 2.6          # eased travel
+    return (p["x"] + p["vx"] * drag + 16 * math.sin(t * 5 + p["ph"]) * t,
+            p["y"] + p["vy"] * drag - 130 * t * t + 60 * t ** 3)   # rise, then settle
+
+
 def draw_burst(img, parts, t):
     """t seconds since the burst."""
     if t < 0 or t > 1.15:
@@ -330,12 +360,10 @@ def draw_burst(img, parts, t):
         img = overlay(img, layer.filter(ImageFilter.GaussianBlur(90)))
     layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(layer)
-    drag = (1 - math.exp(-2.6 * t)) / 2.6          # eased travel
     for p in parts:
         if t > p["life"]:
             continue
-        x = p["x"] + p["vx"] * drag + 16 * math.sin(t * 5 + p["ph"]) * t
-        y = p["y"] + p["vy"] * drag - 130 * t * t + 60 * t ** 3   # rise, then settle
+        x, y = _burst_pos(p, t)
         fade = clamp(1 - (t / p["life"]) ** 2.2)
         tw = 0.65 + 0.35 * math.sin(t * 22 + p["ph"] * 4)
         a = int(255 * fade * tw)
@@ -348,6 +376,124 @@ def draw_burst(img, parts, t):
             d.ellipse([x - r, y - r, x + r, y + r], fill=p["c"] + (a,))
     img = overlay(img, layer.filter(ImageFilter.GaussianBlur(7)))   # glow
     return overlay(img, layer)
+
+
+# ---------------------------------------------------------------- end card
+def _end_pos(p, target, t):
+    """Scatter position pulled, with a swirl, onto a point of the logo."""
+    x, y = _burst_pos(p, t)
+    u = smooth((t - END_CONVERGE[0]) / (END_CONVERGE[1] - END_CONVERGE[0]))
+    if u <= 0:
+        return x, y, 0.0
+    dx, dy = target[0] - x, target[1] - y
+    dist = max(1.0, math.hypot(dx, dy))
+    swirl = 90 * math.sin(math.pi * u) * math.sin(p["ph"] * 3)   #舞いながら集まる
+    return (x + dx * u - dy / dist * swirl,
+            y + dy * u + dx / dist * swirl - 40 * math.sin(math.pi * u), u)
+
+
+@lru_cache(maxsize=1)
+def store_info_tile():
+    """Black-and-gold shop plate for the end card (RGBA, shadow padding).
+
+    The spotlight is at its brightest where the address sits, so the text
+    gets the same dark plate treatment as the price rather than relying on
+    a text stroke: off-white address, a hairline gold rule with the stage's
+    diamond, then the hours in pale gold.
+    """
+    pad, w, h = 36, 900, 350
+    tile = Image.new("RGBA", (w + 2 * pad, h + 2 * pad), (0, 0, 0, 0))
+    sh = Image.new("RGBA", tile.size, (0, 0, 0, 0))
+    ImageDraw.Draw(sh).rounded_rectangle([pad, pad + 12, pad + w, pad + h + 12],
+                                         radius=18, fill=(0, 0, 0, 190))
+    tile = Image.alpha_composite(tile, sh.filter(ImageFilter.GaussianBlur(16)))
+    d = ImageDraw.Draw(tile)
+    d.rounded_rectangle([pad, pad, pad + w, pad + h], radius=18,
+                        fill=(12, 11, 9, 222), outline=GOLD + (255,), width=2)
+    cx = pad + w // 2
+    for i, line in enumerate(STORE_ADDRESS_LINES):
+        d.text((cx, pad + 82 + i * 76), line, font=font(50), anchor="mm",
+               fill=(243, 237, 224, 255))
+    rule_y = pad + 222
+    d.line([cx - 250, rule_y, cx - 28, rule_y], fill=(150, 122, 58, 255), width=2)
+    d.line([cx + 28, rule_y, cx + 250, rule_y], fill=(150, 122, 58, 255), width=2)
+    d.polygon([(cx, rule_y - 10), (cx + 10, rule_y), (cx, rule_y + 10),
+               (cx - 10, rule_y)], fill=GOLD + (255,))
+    d.text((cx, pad + 292), STORE_HOURS, font=font(50), anchor="mm",
+           fill=GOLD_LIGHT + (255,))
+    return tile
+
+
+def draw_end(img, t):
+    """t seconds since the last burst: particles assemble the logo, hold."""
+    if t < 0:
+        return img
+    if t < 0.14:                                   # same opening flash as a burst
+        f = (1 - t / 0.14) ** 1.5
+        layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        ImageDraw.Draw(layer).ellipse([CARD_CX - 620, CARD_CY - 620, CARD_CX + 620, CARD_CY + 760],
+                                      fill=(255, 236, 185, int(125 * f)))
+        img = overlay(img, layer.filter(ImageFilter.GaussianBlur(90)))
+
+    logo_u = smooth((t - LOGO_IN[0]) / (LOGO_IN[1] - LOGO_IN[0]))
+    if logo_u > 0:
+        # warm halo gathering behind the letters, then the logo itself
+        halo = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        ImageDraw.Draw(halo).ellipse([540 - 560, LOGO_CY - 330, 540 + 560, LOGO_CY + 330],
+                                     fill=(232, 198, 96, int(64 * logo_u)))
+        img = overlay(img, halo.filter(ImageFilter.GaussianBlur(80)))
+        tile = LOGO
+        if LOGO_SWEEP[0] <= t < LOGO_SWEEP[1]:
+            tile = light_sweep_tile(LOGO, (t - LOGO_SWEEP[0]) / (LOGO_SWEEP[1] - LOGO_SWEEP[0]))
+        s = 0.965 + 0.035 * ease_out_back(logo_u, s=1.6)
+        if abs(s - 1) > 0.001:
+            tile = tile.resize((round(tile.width * s), round(tile.height * s)),
+                               Image.Resampling.BICUBIC)
+        sil = Image.new("RGBA", tile.size, (212, 175, 55, 0))
+        sil.putalpha(tile.getchannel("A").point(lambda a: int(a * 0.38 * logo_u)))
+        glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        glow.paste(sil, (540 - sil.width // 2, LOGO_CY - sil.height // 2), sil)
+        img = overlay(img, glow.filter(ImageFilter.GaussianBlur(22)))
+        img = paste_center(img, tile, 540, LOGO_CY, alpha=logo_u)
+        if LOGO_HIT <= t < LOGO_HIT + 0.85:        # a few stars off the letters
+            layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+            d = ImageDraw.Draw(layer)
+            rng = random.Random(31)
+            for _ in range(22):
+                x = 540 + rng.gauss(0, 360)
+                y = LOGO_CY + rng.gauss(0, 165)
+                ph = rng.uniform(0, 6.28)
+                a = int(235 * clamp(1 - (t - LOGO_HIT) / 0.85)
+                        * (0.35 + 0.65 * abs(math.sin(t * 7 + ph))))
+                sparkle(d, x, y, rng.uniform(9, 30), (255, 240, 195), a)
+            img = overlay(img, layer.filter(ImageFilter.GaussianBlur(1.5)))
+
+    info_u = smooth((t - STORE_INFO_IN[0]) / (STORE_INFO_IN[1] - STORE_INFO_IN[0]))
+    if info_u > 0:                                 # address + hours, under the logo
+        img = paste_center(img, store_info_tile(), 540,
+                           STORE_INFO_CY + 20 * (1 - info_u), alpha=info_u)
+
+    if t < 1.34:                                   # particles, over the logo
+        layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        d = ImageDraw.Draw(layer)
+        gone = clamp(1 - (t - 1.02) / 0.32) if t > 1.02 else 1.0
+        for p, target in zip(BURSTS[-1], LOGO_TARGETS):
+            x, y, u = _end_pos(p, target, t)
+            tw = 0.65 + 0.35 * math.sin(t * 22 + p["ph"] * 4)
+            a = int(255 * gone * tw)
+            if a <= 4:
+                continue
+            if 0 < u < 1:                          # short trail while travelling
+                px, py, _ = _end_pos(p, target, max(0.0, t - 0.018))
+                d.line([px, py, x, y], fill=p["c"] + (int(a * 0.30),), width=2)
+            r = p["r"] * (1.25 - 0.35 * min(t, 1.0)) * (1 - 0.35 * u)
+            if p["star"]:
+                sparkle(d, x, y, r * 5.2, p["c"], a)
+            else:
+                d.ellipse([x - r, y - r, x + r, y + r], fill=p["c"] + (a,))
+        img = overlay(img, layer.filter(ImageFilter.GaussianBlur(7)))   # glow
+        img = overlay(img, layer)
+    return img
 
 
 # ------------------------------------------------------------------- intro
@@ -463,19 +609,21 @@ def frame(t):
         return TABLE.copy()
     img = draw_dust(STAGE.copy(), t)
     starts = [FIRST + i * CYCLE for i in range(len(ITEMS))]
-    for i, s in enumerate(starts):                    # bursts under the next card
+    last_burst = starts[-1] + BURST_T
+    for i, s in enumerate(starts[:-1]):               # bursts under the next card
         img = draw_burst(img, BURSTS[i], t - s - BURST_T)
     for i, s in enumerate(starts):
         img = draw_card(img, i, t - s)
+    img = draw_end(img, t - last_burst)               # last burst -> logo end card
     if t < TABLE_HOLD + TRANSITION:                   # table darkens away
         u = smooth((t - TABLE_HOLD) / TRANSITION)
         dark = ImageEnhance.Brightness(TABLE).enhance(1 - 0.92 * u)
         img = Image.blend(dark, img, u ** 1.4)
         return img
-    img = footnotes(img, clamp((t - TABLE_HOLD - TRANSITION) / 0.25))
-    tail = TOTAL - t
-    if tail < 0.45:                                   # lights down at the end
-        img = ImageEnhance.Brightness(img).enhance(0.25 + 0.75 * clamp(tail / 0.45))
+    # footnotes belong to the cards only: out as the last card bursts
+    note_a = clamp((t - TABLE_HOLD - TRANSITION) / 0.25) * clamp(1 - (t - last_burst) / 0.30)
+    if note_a > 0:
+        img = footnotes(img, note_a)
     return img
 
 
@@ -516,7 +664,7 @@ def soundtrack():
     bgm = bgm[:len(mix)] * 0.42                                      # base level only
     n = int(BGM_FADE_IN * SR)
     bgm[:n] *= np.linspace(0, 1, n)[:, None] ** 1.5
-    n = int(0.7 * SR)
+    n = int(0.9 * SR)
     bgm[-n:] *= np.linspace(1, 0, n)[:, None] ** 1.5
     mix[:len(bgm)] += bgm
 
@@ -533,6 +681,9 @@ def soundtrack():
               fade_out=0.3)                                                           # price pa
         place(mix, se["shine4"], s + BURST_T - 0.03, gain=1.5, trim=1.25,
               fade_out=0.45)                                                          # pan, particles
+    last_burst = FIRST + (len(ITEMS) - 1) * CYCLE + BURST_T
+    place(mix, se["metal-logo2"], last_burst + LOGO_HIT - 0.02, gain=1.0, trim=1.4,
+          fade_out=0.5)                                                               # logo decided
     peak = np.max(np.abs(mix))
     if peak > 0.97:
         mix *= 0.97 / peak
@@ -560,7 +711,7 @@ def _card_tile(src):
 
 def setup(directory):
     global DIRECTORY, ITEMS, CHECKED, CREDIT, TOTAL
-    global STAGE, TABLE, BACK, FACES, PLATES, BURSTS
+    global STAGE, TABLE, BACK, FACES, PLATES, BURSTS, LOGO, LOGO_TARGETS
     DIRECTORY = Path(directory)
     page = json.loads((DIRECTORY / "page.json").read_text(encoding="utf-8"))
     ITEMS = page["cards"]
@@ -569,7 +720,7 @@ def setup(directory):
     CHECKED = page["checkedTime"]
     credit = page.get("credit", "BGM：Energy Drink／Reo")
     CREDIT = credit if credit.startswith("※2") else "※2 " + credit
-    TOTAL = FIRST + CYCLE * (len(ITEMS) - 1) + BURST_T + 1.15
+    TOTAL = FIRST + CYCLE * (len(ITEMS) - 1) + BURST_T + END_TAIL
     STAGE = stage()
     TABLE = table_frame()
     FACES = [_card_tile(load_image(DIRECTORY / f"{i}.img")) for i in range(len(ITEMS))]
@@ -578,6 +729,19 @@ def setup(directory):
     BACK = _card_tile(ImageEnhance.Sharpness(back).enhance(1.6))
     PLATES = [price_plate(it) for it in ITEMS]
     BURSTS = [make_burst(100 + i) for i in range(len(ITEMS))]
+    # End-card logo: gold "買取 トレカ満満" from the original Illustrator
+    # PDF, rasterised at 600dpi with the background layer switched off, so
+    # the bundled PNG carries true transparency (4516x1903, no keying, no
+    # fringe). Downscaling it to display width keeps the edges clean; do
+    # not unsharp it, that only brings a halo back.
+    with Image.open(ASSETS / "logo-manman.png") as logo:
+        logo = logo.convert("RGBA")
+    LOGO = logo.resize((LOGO_W, round(LOGO_W * logo.height / logo.width)),
+                       Image.Resampling.LANCZOS)
+    ys, xs = np.where(np.asarray(LOGO.getchannel("A")) > 140)
+    rng = random.Random(2026)
+    LOGO_TARGETS = [(540 - LOGO.width / 2 + xs[k], LOGO_CY - LOGO.height / 2 + ys[k])
+                    for k in (rng.randrange(len(xs)) for _ in BURSTS[-1])]
     return page
 
 
