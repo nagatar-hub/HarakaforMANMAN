@@ -149,6 +149,14 @@ test('Weiss and Dragon use the store order-list snapshot', () => {
   assert.equal(usesKaitoriChecker('DRAGON BALL'), false);
 });
 
+test('Tokyo accepts postal custom BOX sheets for Weiss Schwarz and Dragon Ball', () => {
+  for (const franchise of ['WEISS SCHWARZ', 'DRAGON BALL']) {
+    const sheet = { name: '郵送BOX', franchise, product_type: 'box', kind: 'postal' };
+    assert.equal(parseCustomBuybackCreate(sheet, 'manman-akihabara').ok, true);
+    assert.equal(parseCustomBuybackCreate({ ...sheet, product_type: 'psa' }, 'manman-akihabara').ok, false);
+  }
+});
+
 test('sheet date patch accepts real calendar dates and rejects impossible dates', () => {
   assert.deepEqual(parseCustomBuybackSheetPatch({ display_date: '2026-08-31' }), {
     ok: true,

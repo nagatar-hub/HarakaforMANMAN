@@ -42,6 +42,7 @@ import { MIN_PICKUP_VIDEO_CARDS } from '../lib/store-pickup-video.js';
 export { prepareTokyoRenderableCards } from '../lib/tokyo-renderable-cards.js';
 import { loadStorePricingSettings } from '../lib/pricing-settings.js';
 import { applyCurrentShinsokuBoxPrices, loadShinsokuBoxPriceMap } from '../lib/shinsoku-box-price-source.js';
+import { planTokyoBoxCardPages } from '../lib/tokyo-store-box-layout.js';
 import { isBoxRow } from '../lib/box-row.js';
 import {
   formatGenerationDate,
@@ -133,8 +134,7 @@ export function planTokyoGalleryPages(cards: PreparedCardRow[], layouts: LayoutT
       for (const card of group) report('エンジニア対応', card.card_name, reason);
       return [];
     }
-    if (type === 'BOX') return planPages(group.map(card => ({ ...card, tag: 'BOX' })), [], candidates)
-      .map((plan, index) => ({ ...plan, label: index ? `BOX-${index + 1}` : 'BOX' }));
+    if (type === 'BOX') return planTokyoBoxCardPages(group, candidates);
     const scopedRules = rules.filter(rule => rule.store === 'manman-akihabara' && group.some(card => card.franchise === rule.franchise))
       .sort((a, b) => b.priority - a.priority || a.id.localeCompare(b.id));
     return planPages(group, scopedRules, candidates, true);
