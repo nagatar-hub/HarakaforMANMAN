@@ -114,7 +114,9 @@ def vignette(img, strength=0.55):
 
 
 def overlay(img, layer):
-    img.paste(Image.alpha_composite(img.convert("RGBA"), layer).convert("RGB"), (0, 0))
+    # The destination is opaque RGB. Using the layer's alpha as the paste
+    # mask gives the same source-over result without two frame conversions.
+    img.paste(layer, (0, 0), layer)
     return img
 
 
@@ -267,14 +269,33 @@ DUST = [(_rng.uniform(50, W - 50), _rng.uniform(60, 1700), _rng.uniform(1.2, 3.6
 
 
 def draw_dust(img, t):
-    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    d = ImageDraw.Draw(layer)
+    # Restrict the blur to small occupied areas. Include neighboring dots in
+    # the halo of each tile so overlaps and tile boundaries stay seamless.
+    tile_size, padding = 64, 8  # exceeds the support of Pillow's 1.4px blur
+    tiles = {}
     for x, y, r, ph, sp in DUST:
         yy = (y - t * sp) % 1760 + 40
         xx = x + 14 * math.sin(t * 0.5 + ph)
         a = int(70 + 130 * (0.5 + 0.5 * math.sin(t * 1.7 + ph * 3)))
-        d.ellipse([xx - r, yy - r, xx + r, yy + r], fill=(246, 226, 160, a))
-    return overlay(img, layer.filter(ImageFilter.GaussianBlur(1.4)))
+        left, top, right, bottom = int(xx - r), int(yy - r), int(xx + r), int(yy + r)
+        for col in range((left - padding) // tile_size, (right + padding) // tile_size + 1):
+            for row in range((top - padding) // tile_size, (bottom + padding) // tile_size + 1):
+                tiles.setdefault((col, row), []).append((left, top, right, bottom, a))
+    for (col, row), dots in tiles.items():
+        left = min(dot[0] for dot in dots) - padding
+        top = min(dot[1] for dot in dots) - padding
+        width = max(dot[2] for dot in dots) + padding + 1 - left
+        height = max(dot[3] for dot in dots) + padding + 1 - top
+        layer = Image.new("RGBA", (width, height))
+        draw = ImageDraw.Draw(layer)
+        for x0, y0, x1, y1, alpha in dots:
+            draw.ellipse((x0 - left, y0 - top, x1 - left, y1 - top), fill=(246, 226, 160, alpha))
+        layer = layer.filter(ImageFilter.GaussianBlur(1.4))
+        x, y = max(left, col * tile_size), max(top, row * tile_size)
+        patch = layer.crop((x - left, y - top, min(width, (col + 1) * tile_size - left),
+                            min(height, (row + 1) * tile_size - top)))
+        img.paste(patch, (x, y), patch)
+    return img
 
 
 # ------------------------------------------------------------------- cards
@@ -316,26 +337,37 @@ def price_plate(item):
 def shade(im, f):
     if f >= 0.999:
         return im
-    arr = np.asarray(im).astype(float)
-    arr[:, :, :3] *= f
-    return Image.fromarray(arr.clip(0, 255).astype("uint8"), "RGBA")
+    values = [int(channel * f) for channel in range(256)]
+    return im.point(values * 3 + list(range(256)))
 
 
 def paste_center(img, tile, cx, cy, alpha=1.0):
     if alpha < 1.0:
         tile = tile.copy()
         tile.putalpha(tile.getchannel("A").point(lambda a: int(a * alpha)))
-    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    layer.paste(tile, (round(cx - tile.width / 2), round(cy - tile.height / 2)), tile)
-    return overlay(img, layer)
+    layer = Image.new("RGBA", tile.size)
+    layer.paste(tile, (0, 0), tile)
+    img.paste(layer, (round(cx - tile.width / 2), round(cy - tile.height / 2)), layer)
+    return img
+
+
+def shadow_mask(w, cy, strength):
+    layer = Image.new("L", (W, H))
+    ImageDraw.Draw(layer).rounded_rectangle(
+        [CARD_CX - w / 2 + 8, cy - CARD_H / 2 + 34, CARD_CX + w / 2 + 8, cy + CARD_H / 2 + 34],
+        radius=36, fill=strength)
+    return layer.filter(ImageFilter.GaussianBlur(24))
+
+
+@lru_cache(maxsize=1)
+def landed_shadow():
+    return shadow_mask(CARD_W, CARD_CY, 200)
 
 
 def card_shadow(img, w, cy, strength=200):
-    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    ImageDraw.Draw(layer).rounded_rectangle(
-        [CARD_CX - w / 2 + 8, cy - CARD_H / 2 + 34, CARD_CX + w / 2 + 8, cy + CARD_H / 2 + 34],
-        radius=36, fill=(0, 0, 0, strength))
-    return overlay(img, layer.filter(ImageFilter.GaussianBlur(24)))
+    mask = landed_shadow() if (w, cy, strength) == (CARD_W, CARD_CY, 200) else shadow_mask(w, cy, strength)
+    img.paste((0, 0, 0), (0, 0, W, H), mask)
+    return img
 
 
 def light_sweep_tile(face, u):
@@ -544,16 +576,23 @@ def table_frame():
     return img
 
 
-def footnotes(img, alpha=1.0):
-    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+@lru_cache(maxsize=2)
+def footer_layer(checked, credit, opacity):
+    layer = Image.new("RGBA", (W, 180))
     d = ImageDraw.Draw(layer)
     # Align the last line with Oripark's footer (40, 1844 on a 1080 x 1920 frame).
-    last_line_y = H - 76
-    for y, line in [(last_line_y - 52, f"※1 買取チェッカー調べ（{CHECKED}時点）"), (last_line_y, CREDIT)]:
+    last_line_y = layer.height - 76
+    for y, line in [(last_line_y - 52, f"※1 買取チェッカー調べ（{checked}時点）"), (last_line_y, credit)]:
         d.text((40, y), line, font=font(32), anchor="lm",
-               fill=(235, 228, 214, int(255 * alpha)),
-               stroke_width=3, stroke_fill=(5, 5, 8, int(255 * alpha)))
-    return overlay(img, layer)
+               fill=(235, 228, 214, opacity),
+               stroke_width=3, stroke_fill=(5, 5, 8, opacity))
+    return layer
+
+
+def footnotes(img, alpha=1.0):
+    layer = footer_layer(CHECKED, CREDIT, int(255 * alpha))
+    img.paste(layer, (0, H - layer.height), layer)
+    return img
 
 
 # ------------------------------------------------------------------- frame
