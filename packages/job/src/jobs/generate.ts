@@ -42,7 +42,10 @@ import { MIN_PICKUP_VIDEO_CARDS } from '../lib/store-pickup-video.js';
 export { prepareTokyoRenderableCards } from '../lib/tokyo-renderable-cards.js';
 import { loadStorePricingSettings } from '../lib/pricing-settings.js';
 import { applyCurrentShinsokuBoxPrices, loadShinsokuBoxPriceMap } from '../lib/shinsoku-box-price-source.js';
-import { planTokyoBoxCardPages } from '../lib/tokyo-store-box-layout.js';
+import {
+  isBoxPageLabel, loadTokyoExtorecaBoxIds, markTokyoExtorecaBoxes, planTokyoBoxCardPages,
+  TOKYO_SHEET_TYPES, tokyoCardSheetType, type TokyoSheetCard,
+} from '../lib/tokyo-store-box-layout.js';
 import { isBoxRow } from '../lib/box-row.js';
 import {
   formatGenerationDate,
@@ -60,7 +63,7 @@ import type {
   LayoutTemplateRow,
   Franchise,
 } from '@haraka/shared';
-import { FRANCHISES, FRANCHISE_STORAGE_SLUG } from '@haraka/shared';
+import { FRANCHISES, FRANCHISE_STORAGE_SLUG, TOKYO_BOOST_BOX_LABEL, tokyoLayoutType } from '@haraka/shared';
 
 type RunRow = Database['public']['Tables']['run']['Row'];
 type GeneratedPageInsert = Database['public']['Tables']['generated_page']['Insert'];
@@ -71,6 +74,7 @@ type SupabaseClient = Awaited<ReturnType<typeof createSupabaseClientFromSecrets>
 // ---------------------------------------------------------------------------
 
 const LABEL_MAP: Record<string, string> = {
+  [TOKYO_BOOST_BOX_LABEL]: 'extoreca-box',
   'ピカチュウ': 'pikachu',
   'イーブイ': 'eevee',
   'リザードン': 'charizard',
@@ -100,10 +104,6 @@ const BOX_TEMPLATE_DRIVE_ID: Partial<Record<Franchise, string>> = {
   'YU-GI-OH!': '1uhJt5rFJyZgOX9wMvl4vLAckotKpmC_n',
 };
 
-function isBoxLabel(label: string | null): boolean {
-  return label === 'BOX' || !!label?.startsWith('BOX-');
-}
-
 function isBoxCard(card: PreparedCardRow): boolean {
   return card.tag === 'BOX' || isBoxRow(card);
 }
@@ -124,17 +124,17 @@ function makeFixedBoxPlans(cards: PreparedCardRow[], totalSlots: number): PagePl
   return plans;
 }
 
-export function planTokyoGalleryPages(cards: PreparedCardRow[], layouts: LayoutTemplateRow[], rules: RuleRow[] = [], report?: RunIssues['report']): PagePlan[] {
-  return (['PSA10', 'BOX'] as const).flatMap(type => {
-    const group = cards.filter(card => (card.tag === 'BOX' || card.grade === '未開封BOX' || card.grade === 'BOX') === (type === 'BOX'));
-    const candidates = layouts.filter(layout => layout.is_active && (layout.slug.startsWith('box_') === (type === 'BOX')));
+export function planTokyoGalleryPages(cards: TokyoSheetCard[], layouts: LayoutTemplateRow[], rules: RuleRow[] = [], report?: RunIssues['report']): PagePlan[] {
+  return TOKYO_SHEET_TYPES.flatMap(type => {
+    const group = cards.filter(card => tokyoCardSheetType(card) === type);
+    const candidates = layouts.filter(layout => layout.is_active && tokyoLayoutType(layout.slug) === type);
     if (group.length && !candidates.length) {
       const reason = '東京 ' + type + ' レイアウトがありません';
-      if (!report) throw new Error(reason);
+      if (!report || type === TOKYO_BOOST_BOX_LABEL) throw new Error(reason);
       for (const card of group) report('エンジニア対応', card.card_name, reason);
       return [];
     }
-    if (type === 'BOX') return planTokyoBoxCardPages(group, candidates);
+    if (type !== 'PSA10') return planTokyoBoxCardPages(group, candidates, type);
     const scopedRules = rules.filter(rule => rule.store === 'manman-akihabara' && group.some(card => card.franchise === rule.franchise))
       .sort((a, b) => b.priority - a.priority || a.id.localeCompare(b.id));
     return planPages(group, scopedRules, candidates, true);
@@ -201,6 +201,7 @@ export async function runGenerate() {
     const coverageSnapshot = tokyoSnapshot ? await supabase.from('tokyo_buyback_snapshot').select('report')
       .eq('id', run.tokyo_snapshot_id!).eq('store', STORE_NAME).single() : null;
     if (coverageSnapshot?.error) throw new Error(`掲載網羅情報の取得失敗: ${coverageSnapshot.error.message}`);
+    const boostedSourceIds = tokyoSnapshot ? await loadTokyoExtorecaBoxIds(supabase, run.tokyo_snapshot_id!) : null;
     const coverage = readCoverageReport(coverageSnapshot?.data?.report);
     if (tokyoSnapshot && process.env.TOKYO_ORIPARK_COVERAGE_ENABLED === 'true' && !coverage) {
       throw new Error('Oripark網羅情報がありません。東京の商品同期を先に実行してください');
@@ -263,7 +264,7 @@ export async function runGenerate() {
           issues.report(card.image_url || card.alt_image_url ? 'エンジニア対応' : 'データ修正', card.card_name, '商品画像を取得・検証できません');
         }
         excludedImageCount += cards.length - visible.cards.length;
-        pricedCardsByFranchise.set(franchise, visible.cards);
+        pricedCardsByFranchise.set(franchise, markTokyoExtorecaBoxes(visible.cards, boostedSourceIds!));
         for (const [id, bytes] of visible.buffers) tokyoImageBuffers.set(id, bytes);
         console.log(`[generate] ${franchise}: 画像あり ${visible.cards.length}件、画像なし・取得失敗 ${cards.length - visible.cards.length}件を掲載除外`);
       } else {
@@ -364,7 +365,8 @@ export async function runGenerate() {
       const psaCards = validCards.filter(c => !isBoxCard(c));
       const boxCards = validCards.filter(isBoxCard);
 
-      const psaPlans = tokyoSnapshot ? [] : planPages(psaCards, rules ?? [], layouts);
+      const psaPlans = tokyoSnapshot ? [] : planPages(psaCards, rules ?? [],
+        layouts.filter(layout => tokyoLayoutType(layout.slug) !== TOKYO_BOOST_BOX_LABEL));
       const boxPlans = tokyoSnapshot ? [] : makeFixedBoxPlans(boxCards, profile.total_slots);
       let pagePlans: PagePlan[];
       try {
@@ -493,7 +495,7 @@ export async function runGenerate() {
         cardBackCache.set(layoutTemplate.id, cardBack);
       }));
 
-      const needsBoxAssets = !tokyoSnapshot && generatedPages.some(p => isBoxLabel(p.page_label));
+      const needsBoxAssets = !tokyoSnapshot && generatedPages.some(p => isBoxPageLabel(p.page_label));
       let boxTemplateBuffer: Buffer | null = null;
       let boxCardBackBuffer: Buffer | null = null;
       if (needsBoxAssets) {
@@ -592,7 +594,7 @@ export async function runGenerate() {
         const layoutTemplate = generatedPage.layout_template_id
           ? layoutById.get(generatedPage.layout_template_id)
           : null;
-        const isBoxPage = isBoxLabel(label);
+        const isBoxPage = isBoxPageLabel(label);
         const usesLegacyBoxAssets = isBoxPage && !tokyoSnapshot;
         if (!layoutTemplate && !usesLegacyBoxAssets) {
           const errMsg = `layout_template が未設定: page_id=${generatedPage.id}`;
@@ -782,8 +784,9 @@ export async function runGenerate() {
         const payload = await publishCurrentTokyoPelekaCatalog(supabase, run.id, endpoint, token);
         const expected = { runId: run.id, revision: payload.revision };
         const postalSnapshot = await fetchTokyoPelekaPostalSnapshot(endpoint, token, expected, issues.report);
+        if (postalSnapshot.snapshotId !== run.tokyo_snapshot_id) throw new Error('東京郵送の価格スナップショットが一致しません');
         const postalPages = await renderTokyoPelekaPostalPages({
-          supabase, runId: run.id, snapshot: postalSnapshot,
+          supabase, runId: run.id, snapshot: postalSnapshot, boostedSourceIds: boostedSourceIds!,
           preparedCards: [...pricedCardsByFranchise.values()].flat(), cardImageBuffers: tokyoImageBuffers,
           datePath, generationVersion, report: issues.report,
           publishTogether: async pages => {

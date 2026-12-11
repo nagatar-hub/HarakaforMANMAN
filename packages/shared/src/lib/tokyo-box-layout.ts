@@ -1,5 +1,12 @@
 type BoxLayout = { total_slots: number; priority: number; is_active: boolean };
 
+export const TOKYO_BOOST_BOX_LABEL = '強化BOX買取表';
+
+export function tokyoLayoutType(slug: string) {
+  if (slug.startsWith('extoreca_boost_box_')) return TOKYO_BOOST_BOX_LABEL;
+  return slug.startsWith('box_') ? 'BOX' : 'PSA10';
+}
+
 /** Preserve input order; fill 30-slot pages first and give a final pair one page each. */
 export function planTokyoBoxPages<T, L extends BoxLayout>(ordered: T[], candidates: L[]) {
   const layouts = candidates.filter(layout => layout.is_active && layout.total_slots > 0)

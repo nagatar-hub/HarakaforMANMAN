@@ -2,7 +2,10 @@ import type { ReportIssue } from './run-issues.js';
 import sharp from 'sharp';
 import { stampPostalIdentifier } from './tokyo-postal-identifier.js';
 export { stampPostalIdentifier };
-import { planTokyoBoxCardPages } from './tokyo-store-box-layout.js';
+import {
+  loadTokyoExtorecaBoxIds, markTokyoExtorecaBoxes, planTokyoBoxCardPages,
+  TOKYO_SHEET_TYPES, tokyoCardSheetType, type TokyoSheetCard,
+} from './tokyo-store-box-layout.js';
 import { randomUUID } from 'node:crypto';
 import type {
   AssetProfileRow,
@@ -13,7 +16,7 @@ import type {
   PreparedCardRow,
   RuleRow,
 } from '@haraka/shared';
-import { FRANCHISES } from '@haraka/shared';
+import { FRANCHISES, TOKYO_BOOST_BOX_LABEL, tokyoLayoutType } from '@haraka/shared';
 import { downloadTemplateAsset } from './asset-storage.js';
 import { batchInsert } from './batch.js';
 import { formatGenerationDate, parseBusinessDate } from './generation-date.js';
@@ -32,20 +35,16 @@ type SupabaseClient = {
 };
 type GeneratedPageInsert = Database['public']['Tables']['generated_page']['Insert'];
 
-function isBox(card: PreparedCardRow) {
-  return card.tag === 'BOX' || card.grade === 'BOX' || card.grade === '未開封BOX';
-}
-
 export function planTokyoPelekaPostalPages(
-  cards: PreparedCardRow[],
+  cards: TokyoSheetCard[],
   layouts: LayoutTemplateRow[],
   rules: RuleRow[],
 ): PagePlan[] {
-  return (['PSA10', 'BOX'] as const).flatMap(type => {
-    const group = cards.filter(card => isBox(card) === (type === 'BOX'));
-    const candidates = layouts.filter(layout => layout.is_active && (layout.slug.startsWith('box_') === (type === 'BOX')));
+  return TOKYO_SHEET_TYPES.flatMap(type => {
+    const group = cards.filter(card => tokyoCardSheetType(card) === type);
+    const candidates = layouts.filter(layout => layout.is_active && tokyoLayoutType(layout.slug) === type);
     if (group.length && !candidates.length) throw new Error(`東京郵送 ${type} レイアウトがありません`);
-    if (type === 'BOX') return planTokyoBoxCardPages(group, candidates);
+    if (type !== 'PSA10') return planTokyoBoxCardPages(group, candidates, type);
     return planPages(group, [...rules].sort((a, b) => b.priority - a.priority || a.id.localeCompare(b.id)), candidates, true);
   });
 }
@@ -62,6 +61,7 @@ export async function renderTokyoPelekaPostalPages(params: {
   supabase: SupabaseClient;
   runId: string;
   snapshot: TokyoPelekaPostalSnapshot;
+  boostedSourceIds?: ReadonlySet<string>;
   preparedCards: PreparedCardRow[];
   cardImageBuffers?: ReadonlyMap<string, Buffer>;
   datePath: string;
@@ -70,11 +70,14 @@ export async function renderTokyoPelekaPostalPages(params: {
   report?: ReportIssue;
   publishTogether?: (pages: GeneratedPageInsert[]) => Promise<void>;
 }): Promise<number> {
-  const matched = matchTokyoPelekaPostalProducts(params.preparedCards, params.snapshot, params.report);
-  if (matched.length === 0) {
+  const eligible = matchTokyoPelekaPostalProducts(params.preparedCards, params.snapshot, params.report);
+  if (eligible.length === 0) {
     if (params.publishTogether) await params.publishTogether([]);
     return 0;
   }
+  const matched = eligible.some(card => card.pelekaProduct.productType === 'BOX')
+    ? markTokyoExtorecaBoxes(eligible, params.boostedSourceIds ?? await loadTokyoExtorecaBoxIds(params.supabase, params.snapshot.snapshotId))
+    : eligible;
   const matchedById = new Map(matched.map(card => [card.id, card]));
   const productByCardId = new Map(matched.map(card => [card.id, card.pelekaProduct]));
   let totalPages = 0;
@@ -94,16 +97,17 @@ export async function renderTokyoPelekaPostalPages(params: {
     if (layoutError) throw new Error(`東京郵送 layout_template 取得失敗 (${franchise}): ${layoutError.message}`);
     if (ruleError) throw new Error(`東京郵送 rule 取得失敗 (${franchise}): ${ruleError.message}`);
     const layouts = (allLayouts ?? []) as LayoutTemplateRow[];
-    const selectedLayouts = (['PSA10', 'BOX'] as const).flatMap(type => {
-      const needed = cards.some(card => isBox(card) === (type === 'BOX'));
+    const selectedLayouts = TOKYO_SHEET_TYPES.flatMap(type => {
+      const needed = cards.some(card => tokyoCardSheetType(card) === type);
       if (!needed) return [];
       const matchesType = (layout: LayoutTemplateRow) => layout.is_active
-        && (layout.slug.startsWith('box_') === (type === 'BOX'));
+        && tokyoLayoutType(layout.slug) === type;
       const postal = layouts.filter(layout => layout.kind === 'postal' && matchesType(layout));
-      return postal.length ? postal : layouts.filter(layout => layout.kind === 'store' && matchesType(layout));
+      return postal.length || type === TOKYO_BOOST_BOX_LABEL ? postal : layouts.filter(layout => layout.kind === 'store' && matchesType(layout));
     });
     const publishable = cards.filter(card => {
-      if (!params.report || selectedLayouts.some(layout => layout.slug.startsWith('box_') === isBox(card))) return true;
+      const type = tokyoCardSheetType(card);
+      if (!params.report || type === TOKYO_BOOST_BOX_LABEL || selectedLayouts.some(layout => tokyoLayoutType(layout.slug) === type)) return true;
       params.report('エンジニア対応', card.card_name, '東京郵送のレイアウトがありません');
       return false;
     });
