@@ -49,6 +49,9 @@ export function attachRuntimeDependencies(root,runtime='/opt/runtime'){
   for(const name of ['shared','job'])fs.symlinkSync(path.join(root,'packages',name),path.join(target,'@haraka',name),'junction');
 }
 const schema={type:'object',additionalProperties:false,properties:{decision:{type:'string',enum:['repair','needs_review']},summary:{type:'string'},edits:{type:'array',items:{type:'object',additionalProperties:false,properties:{path:{type:'string'},before:{type:'string'},after:{type:'string'}},required:['path','before','after']}}},required:['decision','summary','edits']};
+export function proposalArgs(schemaFile,out){
+  return ['exec','--model','gpt-6.3-astra','--ephemeral','--ignore-user-config','--skip-git-repo-check','--sandbox','read-only','-c','features.shell_tool=false','--output-schema',schemaFile,'--output-last-message',out,'-'];
+}
 async function propose(base,stage,id,diagnostic){
   const temp=fs.mkdtempSync(path.join(os.tmpdir(),'codex-')),root=path.join(temp,'src');checkout(root,base);
   const source=Object.entries(lanes[stage]).map(([p,fns])=>({path:p,allowedFunctions:fns,code:fs.readFileSync(path.join(root,p),'utf8')}));
@@ -57,7 +60,7 @@ async function propose(base,stage,id,diagnostic){
   const schemaFile=path.join(temp,'schema.json'),out=path.join(temp,'result.json'),home=path.join(temp,'home');
   fs.mkdirSync(home);fs.writeFileSync(schemaFile,JSON.stringify(schema));
   // Codex has an empty working directory, no deployed app credentials and no GitHub write token.
-  const r=spawnSync('codex',['exec','--ephemeral','--ignore-user-config','--skip-git-repo-check','--sandbox','read-only','-c','features.shell_tool=false','--output-schema',schemaFile,'--output-last-message',out,'-'],{cwd:home,input:prompt,encoding:'utf8',timeout:430000,stdio:['pipe','ignore','ignore'],env:{PATH:process.env.PATH,HOME:home,CODEX_HOME:home,CODEX_API_KEY:process.env.CODEX_API_KEY}});
+  const r=spawnSync('codex',proposalArgs(schemaFile,out),{cwd:home,input:prompt,encoding:'utf8',timeout:430000,stdio:['pipe','ignore','ignore'],env:{PATH:process.env.PATH,HOME:home,CODEX_HOME:home,CODEX_API_KEY:process.env.CODEX_API_KEY}});
   if(r.status!==0)throw Error('Codex invocation failed ('+(r.status??r.error?.code)+')');
   if(fs.statSync(out).size>64000)throw Error('Proposal too large');
   const value=JSON.parse(fs.readFileSync(out,'utf8'));
