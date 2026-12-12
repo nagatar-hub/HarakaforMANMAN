@@ -97,17 +97,42 @@ export function parseExtorecaSheet(csv: string, productType: 'BOX' | 'PSA10', re
 
 type LineupCard = { franchise: string; name: string; modelNumber: string | null; productType: 'PSA10' | 'BOX' };
 
+const compactName = (value: string) => value.normalize('NFKC').toLowerCase().replace(/[\s　]+/g, '');
+// Edition words mark a different product that can share the catalog model number (error, foreign-language prints).
+const EDITION_MARKER = /版|edition/i;
+
+/**
+ * Extoreca decorates names ("マリオピカチュウ: プロモ[XY-P 294/XY-P]", "ブラッキーV SR: SA"), so an exact name+model
+ * match is rare. Adopt the lineup card when the model matches and one name contains the other, as long as exactly
+ * one lineup product qualifies and Extoreca does not name an edition the lineup card lacks.
+ */
+function lineupNameFor(row: ExtorecaRow, sameModel: LineupCard[]): string | null {
+  const name = compactName(row.name);
+  const matches = new Map<string, string>();
+  for (const card of sameModel) {
+    const lineupName = compactName(card.name);
+    if (!lineupName || !(name.includes(lineupName) || lineupName.includes(name))) continue;
+    if (EDITION_MARKER.test(row.name) && !EDITION_MARKER.test(card.name)) continue;
+    matches.set(postalProductIdentity(card), card.name);
+  }
+  return matches.size === 1 ? [...matches.values()][0] : null;
+}
+
 export function extorecaPsaCandidates(rows: ExtorecaRow[], lineup: LineupCard[]) {
   const psa = lineup.filter(card => card.franchise === 'Pokemon' && card.productType === 'PSA10' && card.modelNumber);
   const identities = new Set(psa.map(card => postalProductIdentity(card)));
   const model = (value: string) => value.normalize('NFKC').toLowerCase().replace(/\s+/g, '');
-  const models = new Set(psa.map(card => model(card.modelNumber!)));
+  const byModel = new Map<string, LineupCard[]>();
+  for (const card of psa) byModel.set(model(card.modelNumber!), [...(byModel.get(model(card.modelNumber!)) ?? []), card]);
   const used: ExtorecaRow[] = [];
   const skipped: Pick<ExtorecaRow, 'name' | 'modelNumber' | 'price'>[] = [];
   for (const row of rows) {
     const identity = postalProductIdentity({ franchise: 'Pokemon', name: row.name,
       modelNumber: row.modelNumber, productType: 'PSA10' });
-    if (identities.has(identity) || !models.has(model(row.modelNumber!))) used.push(row);
+    const sameModel = byModel.get(model(row.modelNumber!));
+    if (identities.has(identity) || !sameModel) { used.push(row); continue; }
+    const lineupName = lineupNameFor(row, sameModel);
+    if (lineupName) used.push({ ...row, name: lineupName });
     else skipped.push({ name: row.name, modelNumber: row.modelNumber, price: row.price });
   }
   return { used, skipped };
