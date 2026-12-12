@@ -21,9 +21,13 @@ export type ExtorecaRow = {
 };
 
 const requiredHeaders = ['商品名', 'レアリティ', '識別番号', '希望卸金額(エクス)'] as const;
+// Optional: rows the buyer is not ordering (希望個数 0) legitimately carry no price.
+const QUANTITY_HEADER = '希望個数';
 const header = (value: string) => value.replace(/^\uFEFF/, '').normalize('NFKC').replace(/\s+/g, '').trim();
 
-function schema(rows: string[][]): { row: number; columns: Record<(typeof requiredHeaders)[number], number> } {
+type SheetSchema = { row: number; columns: Record<(typeof requiredHeaders)[number], number>; quantity: number | null };
+
+function schema(rows: string[][]): SheetSchema {
   const matches = rows.flatMap((values, row) => {
     const normalized = values.map(header);
     return requiredHeaders.every(name => normalized.includes(name)) ? [{ row, normalized }] : [];
@@ -35,8 +39,12 @@ function schema(rows: string[][]): { row: number; columns: Record<(typeof requir
     if (indexes.length !== 1) throw new Error(`エクストレカ買取表の「${name}」列が曖昧です`);
     columns[name] = indexes[0];
   }
-  return { row: matches[0].row, columns };
+  const quantityIndexes = matches[0].normalized.flatMap((value, index) => value === QUANTITY_HEADER ? [index] : []);
+  return { row: matches[0].row, columns, quantity: quantityIndexes.length === 1 ? quantityIndexes[0] : null };
 }
+
+const isBlank = (value: string | undefined) => (value ?? '').normalize('NFKC').trim() === '';
+const isZeroQuantity = (value: string | undefined) => /^0+$/.test((value ?? '').normalize('NFKC').trim());
 
 /**
  * The Extoreca PSA sheet writes identifiers with a leading set code ("SM12a 188/173", "XY-P 294/XY-P",
@@ -47,13 +55,16 @@ export function extorecaPsaModelNumber(value: string): string | null {
   const text = value.normalize('NFKC').trim().replace(/\s+/g, ' ');
   const promo = /^([A-Za-z]+-P) (\d{1,3})$/.exec(text);
   if (promo) return blueRocketModelNumber(`${promo[2].padStart(3, '0')}/${promo[1]}`);
+  // RGB-colour Mew promos ("M6a R/RGB") have no card number; the colour letter is the variant.
+  const rgb = /^[^\s/]+ ([RGB]\/RGB)$/i.exec(text);
+  if (rgb) return rgb[1].toUpperCase();
   const prefixed = /^[^\s/]+ (\d{2,3}\/[A-Za-z0-9-]+)$/.exec(text);
   return blueRocketModelNumber(prefixed ? prefixed[1] : text);
 }
 
 export function parseExtorecaSheet(csv: string, productType: 'BOX' | 'PSA10', report?: ReportIssue): ExtorecaRow[] {
   const rows = parseCsv(csv);
-  const { row: headerRow, columns } = schema(rows);
+  const { row: headerRow, columns, quantity } = schema(rows);
   const unique = new Map<string, ExtorecaRow | null>();
   rows.slice(headerRow + 1).forEach((values, index) => {
     const name = (values[columns['商品名']] ?? '').normalize('NFKC').trim();
@@ -62,6 +73,8 @@ export function parseExtorecaSheet(csv: string, productType: 'BOX' | 'PSA10', re
       ? extorecaPsaModelNumber(values[columns['識別番号']] ?? '')
       : null;
     if (!name || /^例(?:\)|:|\/)/.test(name) || /^※|^注意[:：]?/.test(name) || isBuiltInOrderListExclusion(name)) return;
+    // Not being ordered: no price is expected, so this is not a data error.
+    if (quantity !== null && isBlank(values[columns['希望卸金額(エクス)']]) && isZeroQuantity(values[quantity])) return;
     if (!Number.isSafeInteger(price) || price <= 0 || price > 100_000_000
       || (productType === 'PSA10' && !modelNumber)) {
       report?.('データ修正', 'エクストレカ ' + (headerRow + index + 2) + '行目 ' + name, '希望卸金額・識別番号を確認してください');

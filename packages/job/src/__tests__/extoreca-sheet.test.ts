@@ -242,7 +242,21 @@ test('PSA identifiers written with a leading set code resolve to the catalog mod
     ['ピカチュウ ムンク展: プロモ', '288/SM-P', 2_150_000],
     ['スカル団ごっこピカチュウ: プロモ', '013/SM-P', 2_100_000],
     ['ピカチュウex(30th/132/FUR仕様)', '132/M-P', 90_000],
+    ['ミュウ(レッド)', 'R/RGB', 1_950_000],
   ]);
+});
+
+test('BOX rows that are not being ordered are skipped quietly, but ordered rows without a price are reported', () => {
+  const report = jest.fn();
+  const rows = parseExtorecaSheet([
+    '12/12,商品名,レアリティ,識別番号,希望卸金額(エクス),納品済,希望個数,残注数',
+    ',ハドウシーカー,,,,,0,0',
+    ',ムニキスゼロ,,,"¥7,800",11,100,89',
+    ',ホワイトフレアDX,,,,,30,30',
+  ].join('\n'), 'BOX', report);
+  expect(rows.map(row => [row.name, row.price])).toEqual([['ムニキスゼロ', 7_800]]);
+  expect(report).toHaveBeenCalledTimes(1);
+  expect(report).toHaveBeenCalledWith('データ修正', 'エクストレカ 4行目 ホワイトフレアDX', '希望卸金額・識別番号を確認してください');
 });
 
 test('PSA duplicate identities with conflicting prices and model collisions fail closed', () => {
