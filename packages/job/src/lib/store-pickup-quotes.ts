@@ -6,6 +6,7 @@ import { verifiedPsaArtwork } from './kecak-checker-psa-artwork.js';
 // Checker shop directory: 47 = トレカ満満 秋葉原, 43 = トレカ満満【郵送買取】,
 // 38 = オリパーク秋葉原店. The fixed list contains only competing shop boards.
 const tokyoStoreId = 47;
+const usagiShopId = 71; // ウサギカードサロン神楽坂本店は東京満満の比較対象外
 const checkerShops = [22, 8, 14, 3, 13, 2, 21, 39, 4, 11, 51, 73, 16, 25, 46, 38];
 const franchises: Record<string, Franchise> = { '1': 'Pokemon', '2': 'ONE PIECE', '3': 'YU-GI-OH!', '4': 'WEISS SCHWARZ', '5': 'DRAGON BALL' };
 const gameNames: Record<string, Franchise> = { pokemon: 'Pokemon', onepiece: 'ONE PIECE', yugioh: 'YU-GI-OH!', weiss: 'WEISS SCHWARZ', dragonball: 'DRAGON BALL' };
@@ -116,6 +117,7 @@ export function indexStoreQuotes(quotes: StoreQuote[], checkedAt: string) {
   const index = new Map<string, StoreQuote[]>();
   const boxesByProduct = new Map<string, StoreQuote[]>();
   for (const q of quotes) {
+    if (q.outlet === 'usagi' || q.outlet === 'checker/' + usagiShopId) continue;
     const key = identity(q.franchise, q.grade, q.name, q.number);
     if (!key || q.outlet === 'checker/' + tokyoStoreId || !isRecentQuote(q.updatedAt, checkedAt)) continue;
     const list = index.get(key) ?? [];
@@ -180,6 +182,7 @@ export function checkerQuotes(shopId: number, payload: unknown): StoreQuote[] {
   if (Number(shop.id) !== shopId || Number(shop.store_buy) !== 1) throw Error('比較先の店頭区分が一致しません: ' + shopId);
   const shopName = clean(shop.name);
   if (!shopName) throw Error('比較先の店名を確認できません: ' + shopId);
+  if (shopId === usagiShopId || /ウサギカードサロン|usagicardsalon/.test(shopName)) return [];
   if (shopId === tokyoStoreId || /(?:満[満々]|manman).*(?:東京|秋葉原|tokyo|akihabara)|(?:東京|秋葉原|tokyo|akihabara).*(?:満[満々]|manman)/.test(shopName)) return [];
   return rows(shop.products).flatMap(r => {
     const franchise = franchises[String(r.category_id)];
@@ -226,34 +229,6 @@ async function officialBirth(): Promise<StoreQuote[]> {
       price: r.active === true && r.recruitLimit !== 0 ? amount(r.storePrice) : 0, updatedAt, source: root + 'products'}];
   });
 }
-async function officialUsagi(): Promise<StoreQuote[]> {
-  // Usagi issues new links from its public account. Only the shop's own dated
-  // portal response supplies prices; a social post is never a price record.
-  const html = await (await getResponse('https://www.teapawt.org/usagicardsalon')).text();
-  if (!html.includes('timeline-item')) throw Error('ウサギカードサロンの公式投稿を確認できません');
-  const ids = new Set([...html.matchAll(/https:\/\/buyback-portal\.com\/p\/([A-Za-z0-9_-]{32})/g)].map(m => m[1]));
-  const offers: StoreQuote[] = [];
-  for (const id of ids) {
-    const source = 'https://buyback-portal.com/public/api/changes/' + id;
-    const response = await fetch(source, {signal: AbortSignal.timeout(15000), headers: {'Cache-Control':'no-cache'}});
-    if (response.status === 404 || response.status === 410) continue;
-    if (!response.ok) throw Error('ウサギカードサロン HTTP ' + response.status);
-    const board = record(await response.json());
-    if (board.store_name !== 'Usagi Card Salon' || board.state !== 'ok' || board.unconfirmed !== false) continue;
-    const updatedAt = quoteTimestamp(board.generated_at);
-    if (!updatedAt || tokyoDay(Date.parse(updatedAt)) !== board.date) continue;
-    for (const group of ['added','changed','closed','to_ask']) {
-      for (const r of rows(board[group])) {
-        const folder = /\/images\/([a-z]+)\//.exec(String(r.image_url))?.[1];
-        const franchise = folder && gameNames[folder];
-        if (!franchise || !r.name || r.grade !== 'PSA10') continue;
-        offers.push({franchise, grade:'PSA10', name:String(r.name), number:String(r.product_code ?? ''), product:String(r.image_url),
-          outlet:'usagi', price: group === 'closed' || group === 'to_ask' ? 0 : amount(r.unit), updatedAt, source, official:true});
-      }
-    }
-  }
-  return offers;
-}
 export async function fetchStorePickupQuotes() {
   const secret = process.env.KAITORI_CHECKER_APP_SECRET?.trim() || (await getSecret('kaitori-checker-app-secret')).trim();
   if (!secret) throw Error('買取チェッカーの認証設定がありません');
@@ -262,12 +237,6 @@ export async function fetchStorePickupQuotes() {
     for (const id of checkerShops) offers.push(...checkerQuotes(id, await fetchCheckerShopPayload(id, secret)));
     return offers;
   };
-  // The public timeline only discovers supplemental boards. If discovery or
-  // a board fails, discard that outlet's entire batch, including partial data.
-  const usagi = officialUsagi().catch((error: unknown): StoreQuote[] => {
-    console.warn('[store-pickup] ウサギカードサロンの参考価格を取得できないため、他の照合先で続行します', String(error));
-    return [];
-  });
-  const groups = await Promise.all([fromChecker(), usagi, officialBirth(), ...Object.keys(blueStores).map(store => officialBlue(store as keyof typeof blueStores))]);
+  const groups = await Promise.all([fromChecker(), officialBirth(), ...Object.keys(blueStores).map(store => officialBlue(store as keyof typeof blueStores))]);
   return { checkedAt: new Date().toISOString(), quotes: groups.flat(), counts: groups.map(g => g.length) };
 }
