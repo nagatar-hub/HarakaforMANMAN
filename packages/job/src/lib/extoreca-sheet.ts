@@ -38,6 +38,19 @@ function schema(rows: string[][]): { row: number; columns: Record<(typeof requir
   return { row: matches[0].row, columns };
 }
 
+/**
+ * The Extoreca PSA sheet writes identifiers with a leading set code ("SM12a 188/173", "XY-P 294/XY-P",
+ * "SM-P 288"). Catalog model numbers carry only "number/set", so drop the set prefix and, for bare promo
+ * numbers, append the promo code. Anything else must already be a catalog model number.
+ */
+export function extorecaPsaModelNumber(value: string): string | null {
+  const text = value.normalize('NFKC').trim().replace(/\s+/g, ' ');
+  const promo = /^([A-Za-z]+-P) (\d{1,3})$/.exec(text);
+  if (promo) return blueRocketModelNumber(`${promo[2].padStart(3, '0')}/${promo[1]}`);
+  const prefixed = /^[^\s/]+ (\d{2,3}\/[A-Za-z0-9-]+)$/.exec(text);
+  return blueRocketModelNumber(prefixed ? prefixed[1] : text);
+}
+
 export function parseExtorecaSheet(csv: string, productType: 'BOX' | 'PSA10', report?: ReportIssue): ExtorecaRow[] {
   const rows = parseCsv(csv);
   const { row: headerRow, columns } = schema(rows);
@@ -46,7 +59,7 @@ export function parseExtorecaSheet(csv: string, productType: 'BOX' | 'PSA10', re
     const name = (values[columns['商品名']] ?? '').normalize('NFKC').trim();
     const price = Number((values[columns['希望卸金額(エクス)']] ?? '').normalize('NFKC').replace(/[,¥￥円\s]/g, ''));
     const modelNumber = productType === 'PSA10'
-      ? blueRocketModelNumber(values[columns['識別番号']] ?? '')
+      ? extorecaPsaModelNumber(values[columns['識別番号']] ?? '')
       : null;
     if (!name || /^例(?:\)|:|\/)/.test(name) || /^※|^注意[:：]?/.test(name) || isBuiltInOrderListExclusion(name)) return;
     if (!Number.isSafeInteger(price) || price <= 0 || price > 100_000_000

@@ -223,6 +223,28 @@ test('PSA may be empty after example rows, while future real variants keep exact
   ]);
 });
 
+test('PSA identifiers written with a leading set code resolve to the catalog model number', () => {
+  const header = '日付,商品名,レアリティ,識別番号,希望卸金額(エクス),納品済,希望個数';
+  const rows = parseExtorecaSheet([
+    header,
+    '11/12,マリオピカチュウ: プロモ[XY-P 294/XY-P],プロモ,XY-P 294/XY-P,"¥4,700,000",,2',
+    '11/12,イーブイGX ,SR,SM12a 188/173,"¥130,000",,2',
+    '11/12,アセロラ,SR,SM2+ 056/049,"¥1,450,000",,2',
+    '11/12,ピカチュウ ムンク展: プロモ,プロモ,SM-P 288,"¥2,150,000",,2',
+    '11/12,スカル団ごっこピカチュウ: プロモ,プロモ,SM-P 013,"¥2,100,000",,2',
+    '11/12,ピカチュウex(30th/132/FUR仕様) ,FUR,132/M-P,"¥90,000",,2',
+    '11/12,ミュウ(レッド),RGB,M6a R/RGB,"¥1,950,000",,2',
+  ].join('\n'), 'PSA10');
+  expect(rows.map(row => [row.name, row.modelNumber, row.price])).toEqual([
+    ['マリオピカチュウ: プロモ[XY-P 294/XY-P]', '294/XY-P', 4_700_000],
+    ['イーブイGX', '188/173', 130_000],
+    ['アセロラ', '056/049', 1_450_000],
+    ['ピカチュウ ムンク展: プロモ', '288/SM-P', 2_150_000],
+    ['スカル団ごっこピカチュウ: プロモ', '013/SM-P', 2_100_000],
+    ['ピカチュウex(30th/132/FUR仕様)', '132/M-P', 90_000],
+  ]);
+});
+
 test('PSA duplicate identities with conflicting prices and model collisions fail closed', () => {
   const rows = parseExtorecaSheet(`${psaCsv}\nピカチュウ(中国語版),SAR,001/SV-P,82000,0,1,1,,1,1,`, 'PSA10');
   expect(rows.some(row => row.name.includes('中国語版'))).toBe(false);
