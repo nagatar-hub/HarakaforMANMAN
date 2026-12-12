@@ -8,42 +8,49 @@ const quote: StoreQuote = {franchise:'Pokemon', grade:'PSA10', name:'ピカチ�
   price:8000, updatedAt:'2026-12-09T00:00:00+09:00', source:'checker'};
 
 describe('店頭ピックアップの比較価格取得', () => {
-  afterEach(() => jest.restoreAllMocks());
-  test.each(['timeline-429', 'partial-board', 'available', 'checker-failed'])('%s', async scenario => {
+  const product = {
+    product_id: 10, category_id: 1, condition_id: 1, name: 'ピカチュウ', model_number: '229/BW-P',
+    buy_price: 8000, ask_flag: 0, price_updated_at: '2026-12-09 12:00:00',
+  };
+  function mockOfficialBoards() {
     jest.spyOn(secrets, 'getSecret').mockResolvedValue('test');
-    const warning = jest.spyOn(console, 'warn').mockImplementation(() => {});
-    jest.spyOn(checker, 'fetchCheckerShopPayload').mockImplementation(async id => {
-      if (scenario === 'checker-failed') throw Error('checker unavailable');
-      return { id, name: '参考店', store_buy: 1, products: id === 22 ? [{
-        product_id: 10, category_id: 1, condition_id: 1, name: 'ピカチュウ', model_number: '229/BW-P',
-        buy_price: 8000, ask_flag: 0, price_updated_at: '2026-12-09 12:00:00',
-      }] : [] };
-    });
-    jest.spyOn(global, 'fetch').mockImplementation(async input => {
+    return jest.spyOn(global, 'fetch').mockImplementation(async input => {
       const url = new URL(String(input));
-      if (url.hostname === 'www.teapawt.org') {
-        if (scenario === 'timeline-429') return new Response(null, {status: 429});
-        return new Response('timeline-item https://buyback-portal.com/p/' + 'a'.repeat(32) +
-          ' https://buyback-portal.com/p/' + 'b'.repeat(32));
-      }
-      if (url.hostname === 'buyback-portal.com') {
-        if (url.pathname.endsWith('b')) return new Response(null, {status: scenario === 'partial-board' ? 503 : 410});
-        return Response.json({ store_name: 'Usagi Card Salon', state: 'ok', unconfirmed: false,
-          generated_at: '2026-12-09 12:00:00', date: '2026-12-09', changed: [], closed: [], to_ask: [],
-          added: [{ name: 'ピカチュウ', grade: 'PSA10', product_code: '229/BW-P', image_url: '/images/pokemon/a.png', unit: 9000 }] });
-      }
       if (url.hostname === 'toreca-birth.com') return Response.json(url.pathname.endsWith('titles') ? [] : {products: []});
+      if (url.hostname !== 'bluerocket-kaitori.xvps.jp') throw Error('対象外の取得先: ' + url.hostname);
       return Response.json({storeId: url.searchParams.get('store'), businessDate: '2026-12-10', items: []});
     });
-    if (scenario === 'checker-failed') {
-      await expect(fetchStorePickupQuotes()).rejects.toThrow('checker unavailable');
-      return;
-    }
+  }
+  afterEach(() => jest.restoreAllMocks());
+  test('ウサギの公式サイト・チェッカーを取得せず、他店の比較は維持する', async () => {
+    const requests = mockOfficialBoards();
+    const shops = jest.spyOn(checker, 'fetchCheckerShopPayload').mockImplementation(async id => ({
+      id, name: '参考店', store_buy: 1, products: id === 22 ? [product] : [],
+    }));
     const {quotes} = await fetchStorePickupQuotes();
+    expect(shops.mock.calls.map(([id]) => id)).not.toContain(71);
+    expect(requests.mock.calls.map(([url]) => new URL(String(url)).hostname).sort()).toEqual([
+      ...Array(3).fill('bluerocket-kaitori.xvps.jp'), 'toreca-birth.com', 'toreca-birth.com',
+    ]);
     const lookup = indexStoreQuotes(quotes, checked);
-    expect(lookup(card).map(q => q.price)).toEqual(scenario === 'available' ? [9000, 8000] : [8000]);
+    expect(lookup(card).map(q => q.price)).toEqual([8000]);
     expect(lookup({...card, list_no: '999/999'})).toEqual([]);
-    expect(warning).toHaveBeenCalledTimes(scenario === 'available' ? 0 : 1);
+  });
+
+  test('旧公式データ、神楽坂本店の店舗ID、別IDの同店名からもウサギの価格を採用しない', () => {
+    const old = {...quote, outlet: 'usagi', official: true, price: 10000};
+    const kagurazaka = {...quote, outlet: 'checker/71', price: 11000};
+    expect(indexStoreQuotes([old, kagurazaka, quote], checked)(card)).toEqual([quote]);
+    expect(indexStoreQuotes([old, kagurazaka], checked)(card)).toEqual([]);
+    for (const [id, name] of [[71, '名称変更'], [22, 'ウサギカードサロン 神楽坂本店'], [22, 'Usagi Card Salon']] as const) {
+      expect(checkerQuotes(id, {id, name, store_buy: 1, products: [product]})).toEqual([]);
+    }
+  });
+
+  test('買取チェッカー本体の障害は引き続き検知する', async () => {
+    mockOfficialBoards();
+    jest.spyOn(checker, 'fetchCheckerShopPayload').mockRejectedValue(Error('checker unavailable'));
+    await expect(fetchStorePickupQuotes()).rejects.toThrow('checker unavailable');
   });
 });
 
