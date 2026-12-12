@@ -262,6 +262,12 @@ export async function fetchStorePickupQuotes() {
     for (const id of checkerShops) offers.push(...checkerQuotes(id, await fetchCheckerShopPayload(id, secret)));
     return offers;
   };
-  const groups = await Promise.all([fromChecker(), officialUsagi(), officialBirth(), ...Object.keys(blueStores).map(store => officialBlue(store as keyof typeof blueStores))]);
+  // The public timeline only discovers supplemental boards. If discovery or
+  // a board fails, discard that outlet's entire batch, including partial data.
+  const usagi = officialUsagi().catch((error: unknown): StoreQuote[] => {
+    console.warn('[store-pickup] ウサギカードサロンの参考価格を取得できないため、他の照合先で続行します', String(error));
+    return [];
+  });
+  const groups = await Promise.all([fromChecker(), usagi, officialBirth(), ...Object.keys(blueStores).map(store => officialBlue(store as keyof typeof blueStores))]);
   return { checkedAt: new Date().toISOString(), quotes: groups.flat(), counts: groups.map(g => g.length) };
 }

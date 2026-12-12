@@ -1,9 +1,51 @@
-import { checkerQuotes, indexStoreQuotes, isRecentQuote, type StoreQuote } from '../lib/store-pickup-quotes';
+import { checkerQuotes, fetchStorePickupQuotes, indexStoreQuotes, isRecentQuote, type StoreQuote } from '../lib/store-pickup-quotes';
+import * as checker from '../lib/kaitori-checker-shops';
+import * as secrets from '../lib/secret-manager';
 
 const checked = '2026-12-09T16:00:00Z'; // 12/10 01:00 JST
 const card = {franchise:'Pokemon', grade:'PSA10', card_name:'ピカチュウ', list_no:'229/BW-P'};
 const quote: StoreQuote = {franchise:'Pokemon', grade:'PSA10', name:'ピカチュウ', number:'229/BW-P', outlet:'checker/11', product:'1',
   price:8000, updatedAt:'2026-12-09T00:00:00+09:00', source:'checker'};
+
+describe('店頭ピックアップの比較価格取得', () => {
+  afterEach(() => jest.restoreAllMocks());
+  test.each(['timeline-429', 'partial-board', 'available', 'checker-failed'])('%s', async scenario => {
+    jest.spyOn(secrets, 'getSecret').mockResolvedValue('test');
+    const warning = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    jest.spyOn(checker, 'fetchCheckerShopPayload').mockImplementation(async id => {
+      if (scenario === 'checker-failed') throw Error('checker unavailable');
+      return { id, name: '参考店', store_buy: 1, products: id === 22 ? [{
+        product_id: 10, category_id: 1, condition_id: 1, name: 'ピカチュウ', model_number: '229/BW-P',
+        buy_price: 8000, ask_flag: 0, price_updated_at: '2026-12-09 12:00:00',
+      }] : [] };
+    });
+    jest.spyOn(global, 'fetch').mockImplementation(async input => {
+      const url = new URL(String(input));
+      if (url.hostname === 'www.teapawt.org') {
+        if (scenario === 'timeline-429') return new Response(null, {status: 429});
+        return new Response('timeline-item https://buyback-portal.com/p/' + 'a'.repeat(32) +
+          ' https://buyback-portal.com/p/' + 'b'.repeat(32));
+      }
+      if (url.hostname === 'buyback-portal.com') {
+        if (url.pathname.endsWith('b')) return new Response(null, {status: scenario === 'partial-board' ? 503 : 410});
+        return Response.json({ store_name: 'Usagi Card Salon', state: 'ok', unconfirmed: false,
+          generated_at: '2026-12-09 12:00:00', date: '2026-12-09', changed: [], closed: [], to_ask: [],
+          added: [{ name: 'ピカチュウ', grade: 'PSA10', product_code: '229/BW-P', image_url: '/images/pokemon/a.png', unit: 9000 }] });
+      }
+      if (url.hostname === 'toreca-birth.com') return Response.json(url.pathname.endsWith('titles') ? [] : {products: []});
+      return Response.json({storeId: url.searchParams.get('store'), businessDate: '2026-12-10', items: []});
+    });
+    if (scenario === 'checker-failed') {
+      await expect(fetchStorePickupQuotes()).rejects.toThrow('checker unavailable');
+      return;
+    }
+    const {quotes} = await fetchStorePickupQuotes();
+    const lookup = indexStoreQuotes(quotes, checked);
+    expect(lookup(card).map(q => q.price)).toEqual(scenario === 'available' ? [9000, 8000] : [8000]);
+    expect(lookup({...card, list_no: '999/999'})).toEqual([]);
+    expect(warning).toHaveBeenCalledTimes(scenario === 'available' ? 0 : 1);
+  });
+});
 
 test('JSTの前日0時から確認時刻までに更新された価格のみを使用', () => {
   expect(isRecentQuote(quote.updatedAt, checked)).toBe(true);
