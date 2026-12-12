@@ -27,7 +27,7 @@ storePickupRoutes.get('/gallery/store-pickups', async c => {
     .order('published_at', { ascending: false }).order('id', { ascending: false }).limit(1).maybeSingle();
   if (error) return c.json({ error: '店頭ピックアップを取得できませんでした' }, 503);
   if (!edition) return c.json(null);
-  const { storePageVersions, compilationInputs, ...manifest } = edition.manifest;
+  const { storePageVersions, compilationInputs, delivery, ...manifest } = edition.manifest;
   if (!isRecord(storePageVersions)) return c.json(null);
   // A single-page edit or a new render can change prices while its pickup is still being generated.
   const { data: pages, error: pageError } = await db.from('generated_page').select('id,status,image_key')

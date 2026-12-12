@@ -12,7 +12,7 @@ import { MIN_PICKUP_VIDEO_CARDS, PICKUP_VIDEO_CREDIT } from '../lib/store-pickup
 import { compilationFiles, encodePickupInputs, INPUT_BUCKET } from './render-pickup-compilation.js';
 import { fetchMetadataAccessToken, runCloudRunJob } from '../lib/cloud-run.js';
 import type { CompilationCard } from '../lib/store-pickup-video.js';
-import type { PickupCompilation } from '@haraka/shared';
+import type { PickupCompilation, TokyoDeliveryReceipt } from '@haraka/shared';
 import { RunIssues } from '../lib/run-issues.js';
 import { createSupabaseClientFromSecrets } from '../lib/supabase.js';
 import { readPublishedTokyoStorePrices } from '../lib/tokyo-store-rendered.js';
@@ -107,6 +107,7 @@ async function discardUnpublishedMedia(db: Db, editionId: string, paths: string[
 
 export async function generateStorePickup(runId: string | undefined, options: {
   db?: Db; localOutput?: string; rarityIcons?: Map<string, Buffer>;
+  delivery?: TokyoDeliveryReceipt;
   /** The caller has finished rendering the regular sheets. Unselected image buffers can now be released. */
   cardImages?: Map<string, Buffer>;
 } = {}) {
@@ -207,7 +208,8 @@ export async function generateStorePickup(runId: string | undefined, options: {
       } catch (error) { issues.report('エンジニア対応','まとめ動画',String(error)); }
     }
     const manifest = { ...(tiktok ? { tiktok } : {}), ...(!destination && pages.length && inputsComplete ? {compilationInputs:true} : {}), editionId, runId, orderListImportId: run.order_list_import_id, startedAt: run.started_at,
-      date, sourceDate: publication.sourceDate, checkedAt, note, storePageVersions: publication.storePageVersions, pages };
+      date, sourceDate: publication.sourceDate, checkedAt, note, storePageVersions: publication.storePageVersions, pages,
+      ...(options.delivery ? {delivery: options.delivery} : {}) };
     if (destination) {
       await writeFile(join(destination, '一覧コピー.txt'), formatPickupCopy(pages.map(page => ({ ...page, note }))));
       const temporary = join(destination, editionId + '.json');
@@ -229,6 +231,7 @@ export async function generateStorePickup(runId: string | undefined, options: {
             containerOverrides: [{env: [
               {name:'JOB_NAME',value:'render-pickup-compilation'}, {name:'PICKUP_EDITION_ID',value:editionId},
               {name:'COMPILATION_REQUEST_ID',value:requestId},
+              ...(options.delivery ? [{name:'TOKYO_DELIVERY_RUN_ID',value:runId}] : []),
             ]}],
           });
         } catch (error) {

@@ -10,6 +10,7 @@ import {
   parseGenerateRunRequest,
 } from '../lib/generate-run-claim.js';
 import { authorizeInternalApiRequest } from '../lib/internal-api-auth.js';
+import { tokyoRunDelivery } from '../lib/tokyo-run-delivery.js';
 
 export const runRoutes = new Hono();
 
@@ -45,7 +46,15 @@ runRoutes.get('/runs', async (c) => {
     .order('started_at', { ascending: false })
     .limit(limit);
   if (error) return c.json({ error: error.message }, 500);
-  return c.json((data ?? []).map((run) => redactGenerateClaimToken(run)));
+  const rows = (data ?? []).map(run => redactGenerateClaimToken(run));
+  if (STORE_NAME === 'manman-akihabara' && data?.length) {
+    c.header('Cache-Control', 'no-store');
+    // Inspect only the most recent order when polling the list. Detail reads
+    // still verify the exact run requested, never an edition from another run.
+    const i = data.findIndex(r => r.order_list_import_id);
+    if (i >= 0) rows[i].delivery = await tokyoRunDelivery(supabase, data[i]);
+  }
+  return c.json(rows);
 });
 
 /** 特定ランの詳細 */
@@ -68,7 +77,9 @@ runRoutes.get('/runs/:id', async (c) => {
     .eq('run_id', id)
     .eq('status', 'generated');
 
-  return c.json({ ...redactGenerateClaimToken(data), generated_page_count: count });
+  const delivery = STORE_NAME === 'manman-akihabara' ? await tokyoRunDelivery(supabase,data) : undefined;
+  if (delivery) c.header('Cache-Control','no-store');
+  return c.json({ ...redactGenerateClaimToken(data), generated_page_count: count, delivery });
 });
 
 runRoutes.post('/jobs/sync', (c) => c.json({

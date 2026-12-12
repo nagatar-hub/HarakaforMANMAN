@@ -1,10 +1,32 @@
 import {
+  deliveryLabel, deliveryStyle,
   findEligibleGenerationRun,
   getRunDisplayStatus,
   getRunPollingInterval,
   isLaunchPendingGenerateResponse,
   isRunActive,
 } from '../app/runs/run-generation-state';
+
+test('通常画像が完成しても動画は別に判定し、公開画像と生成ロックを維持する', () => {
+  const images = run({generate_done_at:'2026-12-13T02:10:00Z'});
+  expect(deliveryLabel(images)).toBe('completed');
+  for (const [status, reason, label, style] of [
+    ['pending','pickup','ピックアップを生成中','running'],
+    ['pending','compilation','まとめ動画を生成中','running'],
+    ['failed','compilation_timeout','まとめ動画を要確認','failed'],
+    ['failed','pickup_video','個別動画を要確認','failed'],
+    ['failed','postal','郵送表を要確認','failed'],
+    ['failed','storage','公開ファイルを要確認','failed'],
+    ['ready','complete','買取表・動画完了','completed'],
+  ] as const) {
+    const r = {...images, delivery:{status,reason}};
+    expect(deliveryLabel(r)).toBe(label);
+    expect(deliveryStyle(r)).toBe(style);
+    expect(isRunActive(r)).toBe(false);
+    expect(findEligibleGenerationRun([r])).toBeNull();
+    expect(getRunDisplayStatus(r)).toBe('completed');
+  }
+});
 
 type TestRun = {
   id: string;

@@ -14,9 +14,68 @@ const publicManifest = {
   pages: [{ file: '01-ピカチュウ.png', ids: [cardId] }],
 };
 const edition = {
-  run_id: runId, business_date: publicManifest.date, manifest: { ...publicManifest, storePageVersions: { source: 'store/page.png' } },
+  run_id: runId, business_date: publicManifest.date, manifest: { ...publicManifest, storePageVersions: { source: 'store/page.png' },
+    delivery: {storePages:1,postalPages:1,sheetsFailed:false} },
   reference_prices: { [cardId]: { name: 'ピカチュウ', number: '1/10', grade: 'PSA10', price: 10000, reference: 9000, offers: [{ outlet: 'shop' }] } },
 };
+
+test('当日の実行一覧と詳細はピックアップ・動画の公開ファイルが揃った場合だけ完了を返す', async t => {
+  const { runRoutes } = await import('../routes/runs.js');
+  const now = new Date().toISOString();
+  const row = {id:runId, store:'manman-akihabara', status:'completed', order_list_import_id:'order', started_at:now,
+    generate_done_at:now as string|null, progress_message:null as string|null, generate_claim_token:'private'};
+  const pages = [{id:'source',run_id:runId,kind:'store',status:'generated',image_key:'store/page.png'},
+    {id:'mail',run_id:runId,kind:'postal',status:'generated',image_key:'mail/postal.png'}];
+  const video = {videoFile:'all.mp4',coverFile:'all.png',highestCardId:cardId,highestPrice:10000,cardIds:[cardId]};
+  const media = {...edition,id:editionId,manifest:{...structuredClone(edition.manifest),orderListImportId:'order'},
+    compilation_status:'running',compilation_started_at:now,tiktok:video};
+  let published = false, present = false, keys = 0;
+  t.mock.method(globalThis,'fetch', async (input:Parameters<typeof fetch>[0], init?:RequestInit) => {
+    const req = new Request(input,init), url = new URL(req.url);
+    if (url.pathname.endsWith('/run')) return Response.json([row]);
+    if (url.pathname.endsWith('/generated_page')) {
+      assert.equal(url.searchParams.get('run_id'),'eq.'+runId);
+      return new Response(req.method==='HEAD'?null:JSON.stringify(pages),{headers:{'content-range':'0-1/2','content-type':'application/json'}});
+    }
+    if (url.pathname.endsWith('/tokyo_peleka_postal_refresh')) return Response.json([]);
+    if (url.pathname.endsWith('/tokyo_store_pickup_edition')) {
+      assert.equal(url.searchParams.get('run_id'),'eq.'+runId);
+      assert.equal(url.searchParams.get('store'),'eq.manman-akihabara');
+      return Response.json(published?[media]:[]);
+    }
+    assert(url.pathname.endsWith('/object/list/haraka-images'));
+    keys++;
+    return Response.json(['page.png','postal.png','0.png','all.png',...(present?['all.mp4']:[])].map(name=>({name,metadata:{size:123}})));
+  });
+  async function check(status:string,reason:string, detail=false) {
+    const response=await runRoutes.request('/runs'+(detail?'/'+runId:''));
+    assert.equal(response.status,200);
+    const data=await response.json() as any;
+    const current=detail?data:data[0];
+    assert.equal(current.generate_claim_token,undefined);
+    assert.deepEqual(current.delivery,{status,reason});
+    assert.equal(current.status,'completed');
+    if (detail) assert.equal(current.generated_page_count,2);
+  }
+  row.generate_done_at=null;
+  await check('pending','generation');
+  row.generate_done_at=now;
+  await check('pending','pickup');
+  row.progress_message='店頭ピックアップの生成失敗';
+  await check('failed','pickup');
+  published=true;
+  await check('pending','compilation',true);
+  assert.equal(keys,0);
+  media.compilation_status='ready';
+  await check('failed','storage');
+  present=true;
+  await check('ready','complete',true);
+  const before=keys;
+  await check('ready','complete');
+  assert.equal(keys,before);
+  media.manifest.storePageVersions.source='store/edited.png';
+  await check('failed','store_version');
+});
 
 test('日付とRunが一致し、掲載中のすべての店頭画像が同じ版のときだけ公開する', async t => {
   const { storePickupRoutes } = await import('../routes/store-pickups.js');

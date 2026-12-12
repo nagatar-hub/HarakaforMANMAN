@@ -6,6 +6,9 @@ import { fetchImagesAsFiles, shareFiles, downloadFilesAsZip, isShareSupported } 
 import type { DownloadableImage } from '@/lib/download-images';
 import OrderListImportPanel from './order-list-import-panel';
 import {
+  deliveryLabel,
+  deliveryStyle,
+  type RunGenerationState,
   findEligibleGenerationRun,
   getRunDisplayStatus,
   getRunPollingInterval,
@@ -15,6 +18,7 @@ import {
 
 type Run = {
   id: string;
+  delivery?: RunGenerationState['delivery'];
   order_list_import_id?: string | null;
   triggered_by: string;
   status: string;
@@ -160,17 +164,24 @@ export default function RunsPage() {
         // 前回 running だったrunが completed/failed に変わったらトースト表示
         for (const run of newRuns) {
           if (!prev.has(run.id)) continue;
-          if (toastedRef.current.has(run.id)) continue;
+          if (run.delivery?.status === 'pending' && run.delivery.reason !== 'generation') continue;
+          const key = run.delivery ? run.id + ':' + run.delivery.status : run.id;
+          if (toastedRef.current.has(key)) continue;
+          if (run.delivery?.status === 'failed') {
+            toastedRef.current.add(key);
+            addToast({type:'warning', message: deliveryLabel(run)});
+            continue;
+          }
           if (run.status === 'completed') {
-            toastedRef.current.add(run.id);
+            toastedRef.current.add(key);
             const issues: string[] = [];
             if (run.total_untagged > 0) issues.push(`タグ未設定: ${run.total_untagged}件`);
             if (run.total_price_missing > 0) issues.push(`価格未記入: ${run.total_price_missing}件`);
             if (run.total_image_ng > 0) issues.push(`画像NG: ${run.total_image_ng}件`);
             if (issues.length === 0) {
-              addToast({ type: 'success', message: '同期が完了しました！タグ未設定・画像NGはありませんでした。' });
+              addToast({ type: 'success', message: run.delivery?.status === 'ready' ? '買取表と対象の動画が揃いました。' : '同期が完了しました！タグ未設定・画像NGはありませんでした。' });
             } else {
-              addToast({ type: 'warning', message: '同期が完了しました。確認が必要な項目があります。', details: issues });
+              addToast({ type: 'warning', message: run.delivery?.status === 'ready' ? '買取表と対象の動画が揃いました。掲載内容をご確認ください。' : '同期が完了しました。確認が必要な項目があります。', details: issues });
             }
           } else if (run.status === 'failed') {
             toastedRef.current.add(run.id);
@@ -179,7 +190,7 @@ export default function RunsPage() {
         }
 
         // 現在 running な ID を記録
-        prevRunningRef.current = new Set(newRuns.filter(isRunActive).map(r => r.id));
+        prevRunningRef.current = new Set(newRuns.filter(r => isRunActive(r) || r.delivery?.status === 'pending').map(r => r.id));
         setRuns(newRuns);
       }
     } catch {
@@ -765,8 +776,8 @@ export default function RunsPage() {
             <div key={run.id} className="bg-card-bg border border-border-card rounded-2xl p-4 sm:p-8">
               <div className="flex items-start justify-between mb-5">
                 <div className="flex items-center gap-3">
-                  <span className={`inline-block px-3 py-1 rounded-full text-sm font-semibold border ${STATUS_STYLES[getRunDisplayStatus(run)] || 'bg-warm-100 text-warm-500'}`}>
-                    {getRunDisplayStatus(run)}
+                  <span className={`inline-block px-3 py-1 rounded-full text-sm font-semibold border ${STATUS_STYLES[deliveryStyle(run)] || 'bg-warm-100 text-warm-500'}`}>
+                    {deliveryLabel(run)}
                   </span>
                   <span className="text-sm text-text-secondary">{run.triggered_by}</span>
                 </div>

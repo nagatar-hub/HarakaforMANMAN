@@ -3,13 +3,14 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
+import { TOKYO_MIN_PICKUP_VIDEO_CARDS } from '@haraka/shared';
 
 const run = promisify(execFile);
 export type CompilationCard = { id: string; image: Buffer; cardBack?: Buffer; price: number; reference: number };
 const python = process.platform === 'win32' ? 'python' : 'python3';
 const renderer = resolve(__dirname, '../../assets/store-pickup-video/render.py');
 export const PICKUP_VIDEO_CREDIT = 'BGM：Energy Drink／Reo';
-export const MIN_PICKUP_VIDEO_CARDS = 3;
+export const MIN_PICKUP_VIDEO_CARDS = TOKYO_MIN_PICKUP_VIDEO_CARDS;
 
 type VideoInput = {
   sheet: Buffer;
