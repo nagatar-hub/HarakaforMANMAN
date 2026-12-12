@@ -266,6 +266,29 @@ test('PSA duplicate identities with conflicting prices and model collisions fail
     .toEqual({ used: [], skipped: rows.map(({ name, modelNumber, price }) => ({ name, modelNumber, price })) });
 });
 
+test('decorated Extoreca PSA names adopt the single lineup card with the same model, but editions and ambiguity fail closed', () => {
+  const row = (name: string, modelNumber: string) => ({ id: name, name, modelNumber, price: 100_000, productType: 'PSA10' as const });
+  const card = (name: string, modelNumber: string) => ({ franchise: 'Pokemon', name, modelNumber, productType: 'PSA10' as const });
+  const result = extorecaPsaCandidates([
+    row('マリオピカチュウ: プロモ[XY-P 294/XY-P]', '294/XY-P'),
+    row('ポケモンセンターのお姉さん', '086/080'),
+    row('ピカチュウ(エラー版)', '001/SV-P'),
+    row('ブラッキーV SR: SA', '085/069'),
+    row('リザードン R :1ED(20th)', '011/087'),
+  ], [
+    card('マリオピカチュウ', '294/XY-P'),
+    card('ポケモンセンターのお姉さん(SR仕様)', '086/080'),
+    card('ピカチュウ', '001/SV-P'),
+    card('ブラッキーV', '085/069'), card('ブラッキーV SR', '085/069'),
+    card('リザードン(20th)', '011/087'),
+  ]);
+  expect(result.used.map(r => [r.name, r.modelNumber])).toEqual([
+    ['マリオピカチュウ', '294/XY-P'],
+    ['ポケモンセンターのお姉さん', '086/080'],
+  ]);
+  expect(result.skipped.map(r => r.name)).toEqual(['ピカチュウ(エラー版)', 'ブラッキーV SR: SA', 'リザードン R :1ED(20th)']);
+});
+
 test('missing or ambiguous required headers fail closed', () => {
   expect(() => parseExtorecaSheet('商品名,識別番号\nカード,001/SV-P', 'PSA10')).toThrow('ヘッダーが見つかりません');
   expect(() => parseExtorecaSheet(
