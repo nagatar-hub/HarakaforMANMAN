@@ -3,7 +3,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { assertRuntimeBaseline } from './worker.mjs';
+import { assertRuntimeBaseline, proposalArgs } from './worker.mjs';
+
+test('Tokyo repair pins GPT-6.3 Astra and keeps its read-only structured output contract',()=>{
+  assert.deepEqual(proposalArgs('schema.json','result.json'),[
+    'exec','--model','gpt-6.3-astra','--ephemeral','--ignore-user-config','--skip-git-repo-check',
+    '--sandbox','read-only','-c','features.shell_tool=false','--output-schema','schema.json',
+    '--output-last-message','result.json','-',
+  ]);
+});
 
 const manifests=['package.json','package-lock.json','tsconfig.base.json','packages/shared/package.json',
   'packages/shared/tsconfig.json','packages/job/package.json','packages/job/tsconfig.json'];
