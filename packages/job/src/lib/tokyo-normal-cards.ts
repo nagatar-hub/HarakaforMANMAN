@@ -164,9 +164,21 @@ export function buildTokyoPreparedCards(runId: string, result: TokyoSnapshot, ma
         || (product.franchise === 'ONE PIECE' && ['cardrush', 'reviewed'].includes(mapping!.provider) && typeof mapping!.evidence.source_title === 'string'
           && mapping!.evidence.source_title.trim().length > 0 && mapping!.evidence.source_title.length <= 1000))
         ? mapping!.evidence.tag : null);
-    const evidence = coverage?.items.filter(item => item.productId === product.id) ?? [];
+    let evidence = coverage?.items.filter(item => item.productId === product.id) ?? [];
+    if (new Set(evidence.map(item => item.imageUrl)).size > 1) {
+      // Store and postal listings may use different artwork URLs. Discard both
+      // only when Tokyo has its own verified, exact print for the source product.
+      const sources = product.origins?.filter(origin => origin.source === 'shinsoku') ?? [];
+      const source = sources[0];
+      if (!verifiedImage || box || dragonSourceEvidencePresent || evidence.some(item => item.edition)
+        || mapping?.name !== product.name || !product.model_number || sources.length !== 1
+        || source.id !== product.id || source.productType !== 'PSA10' || source.franchise !== product.franchise
+        || source.name !== product.name || source.modelNumber !== product.model_number) {
+        return exclude(report, 'エンジニア対応', product.name, `Oripark補完画像が曖昧です: ${product.id}`);
+      }
+      evidence = [];
+    }
     const coverageImage = evidence[0]?.imageUrl ?? null;
-    if (new Set(evidence.map(item => item.imageUrl)).size > 1) return exclude(report, 'エンジニア対応', product.name, `Oripark補完画像が曖昧です: ${product.id}`);
     const edition = evidence[0]?.edition;
     if (edition && (evidence.some(item => item.edition?.sourceProductId !== edition.sourceProductId
       || item.edition?.name !== edition.name) || product.name !== edition.name

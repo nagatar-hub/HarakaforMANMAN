@@ -68,7 +68,9 @@ async function main() {
       default:
         throw new Error(`Unknown job: ${jobName}`);
     }
-    console.log(`[Haraka Job] ${jobName} completed successfully`);
+    const deliveryStep = process.env.STORE_NAME === 'manman-akihabara' &&
+      ['generate','generate-store-pickup','render-pickup-compilation'].includes(jobName);
+    console.log(`[Haraka Job] ${jobName} ${deliveryStep ? 'step finished' : 'completed successfully'}`);
     process.exit(0);
   } catch (error) {
     console.error(`[Haraka Job] ${jobName} failed:`, error);

@@ -5,6 +5,8 @@ import { HARAKA_IMAGES_BUCKET, downloadFromStorage, downloadTemplateAsset } from
 import { prepareTokyoRenderableCards } from '../lib/tokyo-renderable-cards.js';
 import { PICKUP_VIDEO_CREDIT, renderPickupCompilation, type CompilationCard } from '../lib/store-pickup-video.js';
 import { STORE_NAME } from '../lib/store.js';
+import { verifyTokyoDelivery } from '../lib/tokyo-delivery.js';
+import { COLOR, sendDiscordNotification } from '../lib/discord.js';
 
 type Db = SupabaseClient<Database>;
 export const INPUT_BUCKET = 'tokyo-pickup-compilation-inputs';
@@ -29,6 +31,8 @@ export async function runPickupCompilation(db: Db, editionId?: string, requestId
     .eq('id', editionId).eq('store', STORE_NAME).eq('compilation_id', requestId).eq('compilation_status','queued')
     .select('run_id,checked_at,manifest,reference_prices').maybeSingle().throwOnError();
   if (!edition) return; // Another task claimed this request, or it was superseded.
+  const receipt = edition.manifest.delivery as {sheetsFailed:boolean} | undefined;
+  const automatic = receipt && process.env.TOKYO_DELIVERY_RUN_ID === edition.run_id;
   try {
     const {pages, sourceDate, compilationInputs} = edition.manifest;
     if (!Array.isArray(pages) || !pages.length || typeof sourceDate !== 'string') throw Error('掲載中の表がありません');
@@ -66,6 +70,12 @@ export async function runPickupCompilation(db: Db, editionId?: string, requestId
       }
     }
     const {result,video,cover} = await compilationFiles(cards,edition.checked_at,sourceDate);
+    const expected = [...cards].sort((a,b) => a.price - b.price);
+    if (!video.length || !cover.length || result.cardIds.length !== expected.length ||
+        expected.some((card, i) => result.cardIds[i] !== card.id) ||
+        result.highestCardId !== expected.at(-1)?.id || result.highestPrice !== expected.at(-1)?.price) {
+      throw Error('まとめ動画の対象商品・価格順を確認できません');
+    }
     const bucket = db.storage.from(HARAKA_IMAGES_BUCKET);
     const prefix = 'stores/' + STORE_NAME + '/store-pickups/' + editionId + '/';
     const upload = async (key: string, bytes: Buffer, contentType: string) => {
@@ -83,12 +93,25 @@ export async function runPickupCompilation(db: Db, editionId?: string, requestId
       }
       result.videoStorage = { bytes: video.length, partSize: COMPILATION_PART_BYTES };
     }
-    await db.from(table).update({tiktok:result, compilation_status:'ready'}).eq('id',editionId)
-      .eq('compilation_id',requestId).eq('compilation_status','running').select('id').single().throwOnError();
+    const {data: published} = await db.from(table).update({tiktok:result, compilation_status:'ready'}).eq('id',editionId)
+      .eq('compilation_id',requestId).eq('compilation_status','running').select('id').maybeSingle().throwOnError();
+    if (!published) return; // A newer compilation request superseded this one.
     console.log('[pickup-compilation] published', editionId, cards.length, result.videoFile);
   } catch (error) {
-    await db.from(table).update({compilation_status:'failed'}).eq('id',editionId)
-      .eq('compilation_id',requestId).eq('compilation_status','running').throwOnError();
+    try {
+      await db.from(table).update({compilation_status:'failed'}).eq('id',editionId)
+        .eq('compilation_id',requestId).eq('compilation_status','running').throwOnError();
+    } finally {
+      if (automatic) await verifyTokyoDelivery(db, edition.run_id, editionId, requestId);
+    }
     throw error;
+  }
+  if (automatic) {
+    const result = await verifyTokyoDelivery(db, edition.run_id, editionId, requestId);
+    if (result?.status === 'ready' && !receipt.sheetsFailed) await sendDiscordNotification({
+      title: '🟢 東京満満の買取表・動画が完成しました',
+      description: '店頭・郵送の対象表とピックアップ画像、対象の個別動画、まとめ動画の保存を確認しました。',
+      color: COLOR.SUCCESS,
+    });
   }
 }

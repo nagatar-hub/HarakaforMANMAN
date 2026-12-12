@@ -38,6 +38,7 @@ import { publishTokyoPostalSheet } from '../lib/tokyo-postal-sheet.js';
 import { recordTokyoStorePrices } from '../lib/tokyo-store-rendered.js';
 import { prepareTokyoRenderableCards } from '../lib/tokyo-renderable-cards.js';
 import { generateStorePickup } from './generate-store-pickup.js';
+import { verifyTokyoDelivery } from '../lib/tokyo-delivery.js';
 import { MIN_PICKUP_VIDEO_CARDS } from '../lib/store-pickup-video.js';
 export { prepareTokyoRenderableCards } from '../lib/tokyo-renderable-cards.js';
 import { loadStorePricingSettings } from '../lib/pricing-settings.js';
@@ -313,6 +314,7 @@ export async function runGenerate() {
     let totalPages = 0;
     let postalPageCount: number | undefined;
     let emptyPostalCatalog = false;
+    let postalIncomplete = false;
     const plannedCardIds = new Set<string>();
     for (const franchise of FRANCHISES) {
       const currentPriceCards = pricedCardsByFranchise.get(franchise) ?? [];
@@ -783,14 +785,18 @@ export async function runGenerate() {
         const token = await getRequiredEnvOrSecret('PELEKA_TOKYO_CATALOG_TOKEN');
         const payload = await publishCurrentTokyoPelekaCatalog(supabase, run.id, endpoint, token);
         const expected = { runId: run.id, revision: payload.revision };
-        const postalSnapshot = await fetchTokyoPelekaPostalSnapshot(endpoint, token, expected, issues.report);
+        const reportPostal: typeof issues.report = (...args) => {
+          postalIncomplete = true;
+          issues.report(...args);
+        };
+        const postalSnapshot = await fetchTokyoPelekaPostalSnapshot(endpoint, token, expected, reportPostal);
         if (postalSnapshot.snapshotId !== run.tokyo_snapshot_id) throw new Error('東京郵送の価格スナップショットが一致しません');
         const postalPages = await renderTokyoPelekaPostalPages({
           supabase, runId: run.id, snapshot: postalSnapshot, boostedSourceIds: boostedSourceIds!,
           preparedCards: [...pricedCardsByFranchise.values()].flat(), cardImageBuffers: tokyoImageBuffers,
-          datePath, generationVersion, report: issues.report,
+          datePath, generationVersion, report: reportPostal,
           publishTogether: async pages => {
-            const confirmed = await fetchTokyoPelekaPostalSnapshot(endpoint, token, expected, issues.report);
+            const confirmed = await fetchTokyoPelekaPostalSnapshot(endpoint, token, expected, reportPostal);
             assertTokyoPelekaPostalUnchanged(postalSnapshot, confirmed);
             if (pages.length) {
               const { error } = await supabase.from('generated_page').insert(pages);
@@ -801,8 +807,10 @@ export async function runGenerate() {
         totalPages += postalPages;
         postalPageCount = postalPages;
         emptyPostalCatalog = postalSnapshot.products.length === 0;
+        if (!postalPages && !emptyPostalCatalog) postalIncomplete = true;
         console.log('[generate] Peleka東京郵送画像生成完了: ' + postalPages + 'ページ');
       } catch (error) {
+        postalIncomplete = true;
         issues.report('エンジニア対応', 'Peleka連携・郵送画像（店頭画像は生成済み）', String(error));
       }
     }
@@ -833,7 +841,7 @@ export async function runGenerate() {
     await clearProgress(supabase, run.id);
 
     const elapsed = ((Date.now() - t0) / 1000).toFixed(1);
-    console.log(`[generate] 完了: total_pages=${totalPages}, 総時間=${Date.now() - t0}ms`);
+    console.log(`[generate] ${tokyoSnapshot ? '通常画像処理完了' : '完了'}: total_pages=${totalPages}, 総時間=${Date.now() - t0}ms`);
 
     // 失敗ページ数を集計
     const { count: failedPageCount } = await supabase
@@ -878,16 +886,26 @@ export async function runGenerate() {
     }
     let pickupFailed = false;
     let missingPickupVideos = 0;
+    let delivery: Awaited<ReturnType<typeof verifyTokyoDelivery>>;
     if (tokyoSnapshot) {
+      let editionId: string | undefined;
       try {
-        const edition = await generateStorePickup(run.id, { db: supabase, cardImages: tokyoImageBuffers, rarityIcons: rarityIconCache });
+        const edition = await generateStorePickup(run.id, {
+          db: supabase, cardImages: tokyoImageBuffers, rarityIcons: rarityIconCache,
+          delivery: { storePages: totalPages - (postalPageCount ?? 0),
+            ...(postalIncomplete && postalPageCount ? {postalPartial:true} : {}),
+            postalPages: postalIncomplete ? null : postalPageCount ?? null, sheetsFailed: sheetPublishFailed },
+        });
+        editionId = edition?.editionId;
         missingPickupVideos = edition?.pages.filter(page => page.ids.length >= MIN_PICKUP_VIDEO_CARDS && !page.videoFile).length ?? 0;
       } catch (error) {
         pickupFailed = true;
         issues.report('エンジニア対応', '店頭ピックアップ', String(error));
       }
+      delivery = await verifyTokyoDelivery(supabase, run.id, editionId);
     }
-    const hasFailures = failedPages > 0 || sheetPublishFailed || pickupFailed || missingPickupVideos > 0;
+    const hasFailures = failedPages > 0 || sheetPublishFailed || pickupFailed || missingPickupVideos > 0 ||
+      postalIncomplete || delivery?.status === 'failed';
 
     if (failedPages > 0) {
       console.warn(`[generate] ⚠️ 失敗ページ: ${failedPages}`);
@@ -896,11 +914,14 @@ export async function runGenerate() {
     const completionWarnings = [
       ...(failedPages > 0 ? [`${failedPages}ページが失敗`] : []),
       ...(sheetPublishFailed ? ['Google Sheet更新に失敗'] : []),
+      ...(postalIncomplete ? ['Peleka連携・郵送表が未完了'] : []),
+      ...(delivery?.status === 'failed' ? ['成果物確認に失敗（' + delivery.reason + '）'] : []),
       ...(pickupFailed ? ['店頭ピックアップ生成に失敗'] : []),
       ...(missingPickupVideos > 0 ? [`店頭ピックアップ${missingPickupVideos}ページは画像のみ公開`] : []),
     ];
 
-    // Discord 通知: 成功（失敗ありなら警告色）
+    // A queued video is a separate job. Only its verifier can announce the final success.
+    if (tokyoSnapshot && !hasFailures && delivery?.status !== 'ready') return;
     await sendDiscordNotification({
       title: hasFailures ? '🟡 Generate ジョブ完了（一部失敗あり）' : '🟢 Generate ジョブ完了',
       description: hasFailures

@@ -7,4 +7,5 @@ export * from './lib/custom-buyback.js';
 export * from './lib/tokyo-box-layout.js';
 export * from './lib/shinsoku-postal.js';
 export * from './lib/pickup-compilation.js';
+export * from './tokyo-delivery.js';
 export { formatPickupCopy, type PickupCopyBlock } from './lib/pickup-copy.js';

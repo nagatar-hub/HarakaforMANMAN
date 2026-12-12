@@ -24,6 +24,39 @@ const mapping: TokyoCardImageMappingRow = {
   verified_at: '2026-09-07T00:00:00Z', evidence: { no_sample: true, no_slab: true, variant_confirmed: true, note: 'exact variant and image checked' },
 };
 
+describe('Oripark store and postal images disagree', () => {
+  const official = { source: 'shinsoku', id: mapping.source_shinsoku_id, productType: 'PSA10',
+    franchise: mapping.franchise, modelNumber: mapping.model_number, name: mapping.name,
+    imageUrl: 'https://example.com/official.png' };
+  const order = { oriparkCardId: 'order', productId: official.id, imageUrl: 'https://example.com/order.png',
+    altImageUrl: 'https://example.com/unverified.png', tag: 'other-tag', rarity: 'other-rarity' };
+  const postal = { ...order, oriparkCardId: 'postal', imageUrl: official.imageUrl };
+  const prepare = (items: object[], origins: object[] = [official], images = [mapping]) => {
+    const result = { products: [{ ...snapshot.products[0], origins }], snapshot: { ...snapshot.snapshot,
+      report: { oripark_coverage: { version: 1, runId: 'ori', fingerprint: 'fp', items } } } };
+    return buildTokyoPreparedCards('run-1', result as unknown as typeof snapshot, images);
+  };
+
+  test('only the verified Tokyo artwork is used, independent of row order, without foreign fallback or metadata', () => {
+    const rows = prepare([order, postal]);
+    expect(rows).toEqual(prepare([postal, order]));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ image_url: mapping.image_url, alt_image_url: null, tag: 'PSA10',
+      rarity: null, source_shinsoku_id: official.id, price_high: 9300, price_low: 9300 });
+  });
+
+  test('missing or invalid proof, another print and ambiguous source identity still fail closed', () => {
+    const ambiguous = 'Oripark補完画像が曖昧';
+    expect(() => prepare([order, postal], [official], [])).toThrow(ambiguous);
+    expect(() => prepare([order, postal], [official], [{ ...mapping, sha256: 'b'.repeat(64) }])).toThrow(ambiguous);
+    expect(() => prepare([order, postal], [{ ...official, id: 'other' }])).toThrow(ambiguous);
+    expect(() => prepare([order, postal], [{ ...official, name: 'カイ(別版)' }])).toThrow(ambiguous);
+    expect(() => prepare([order, postal], [official, { ...official, id: 'other' }])).toThrow(ambiguous);
+    const edition = { sourceProductId: 'kecak-1', name: 'カイ(別版)', expansion: 'SP' };
+    expect(() => prepare([order, { ...postal, edition }])).toThrow(ambiguous);
+  });
+});
+
 // The BOX lower price is now selected per source in compareTokyoSourceProducts and frozen into the
 // snapshot; the prepared card must reproduce it byte for byte and never re-derive it from settings.
 test.each([
