@@ -176,13 +176,23 @@ test('the margin formula is limited to Pokemon BOX with one usable Extoreca and 
   expect(outlier.products[0]).toMatchObject({ selected_high_source: 'extoreca', price_high: 10000 });
   expect(outlier.products[0].origins.find(origin => origin.source === 'shinsoku')).toMatchObject({ excluded: true });
 
-  for (const [franchise, productType] of [['ONE PIECE', 'BOX'], ['Pokemon', 'PSA10']] as const) {
-    const result = compareTokyoSourceProducts([boxCandidate('extoreca', 11500, franchise, productType)], [{
-      id: `${franchise}:${productType}`, franchise, name: '境界テスト',
-      modelNumber: productType === 'PSA10' ? '001/001' : null, productType, price: 10000, imageUrl: null,
-    }], normalizeStorePricingSettings({}), '2026-10-19T00:00:00Z');
-    expect(result.products[0]).toMatchObject({ selected_high_source: 'extoreca', price_high: 10000 });
-  }
+  const otherBox = compareTokyoSourceProducts([boxCandidate('extoreca', 11500, 'ONE PIECE', 'BOX')], [{
+    id: 'ONE PIECE:BOX', franchise: 'ONE PIECE', name: '境界テスト',
+    modelNumber: null, productType: 'BOX', price: 10000, imageUrl: null,
+  }], normalizeStorePricingSettings({}), '2026-10-19T00:00:00Z');
+  expect(otherBox.products[0]).toMatchObject({ selected_high_source: 'extoreca', price_high: 10000 });
+});
+
+test('old Extoreca PSA candidates cannot set a price or create a listing', () => {
+  const stale = boxCandidate('extoreca', 11500, 'Pokemon', 'PSA10');
+  const settings = normalizeStorePricingSettings({});
+  const date = '2026-10-19T00:00:00Z';
+  expect(compareTokyoSourceProducts([stale], [], settings, date).products).toEqual([]);
+  const other = compareTokyoSourceProducts([stale], [{
+    id: 'PSA10', franchise: 'Pokemon', name: '境界テスト',
+    modelNumber: '001/001', productType: 'PSA10', price: 10000, imageUrl: null,
+  }], settings, date);
+  expect(other.products).toMatchObject([{ selected_high_source: 'shinsoku', origins: [{ source: 'shinsoku' }] }]);
 });
 
 test('the margin price survives comparison, prepared cards and Tokyo sheet export', () => {

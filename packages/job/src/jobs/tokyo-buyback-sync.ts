@@ -14,10 +14,7 @@ import { fetchCheckerShops } from '../lib/kaitori-checker-shops.js';
 import { TOKYO_BLUE_ROCKET_STORES, blueRocketQuantityKey, blueRocketModelQuantityKey, blueRocketSingleQuantityKeys, fetchBlueRocketQuantityQuotes,
   type BlueRocketQuantityQuote } from '../lib/blue-rocket-quantity.js';
 import { completeOriparkCoverage, loadOriparkCoverage } from '../lib/oripark-coverage.js';
-import {
-  EXTORECA_BOX_SHEET_URL, EXTORECA_PSA_SHEET_URL, extorecaPsaCandidates,
-  fetchExtorecaBoxSheet, fetchExtorecaPsaSheet, type ExtorecaRow,
-} from '../lib/extoreca-sheet.js';
+import { EXTORECA_BOX_SHEET_URL, fetchExtorecaBoxSheet, type ExtorecaRow } from '../lib/extoreca-sheet.js';
 
 export const TOKYO_BUYBACK_STORE = 'manman-akihabara';
 const PAGE_SIZE = 500;
@@ -271,6 +268,8 @@ export function compareTokyoSourceProducts(candidates: TokyoCandidate[], shinsok
   for (const identity of shinsokuIdentityById.values()) shinsokuIdentityCount.set(identity, (shinsokuIdentityCount.get(identity) ?? 0) + 1);
   const unmatched: { candidate: TokyoCandidate; reason: 'missing_model' | 'invalid_price' | 'stale_price' | 'ambiguous' | 'zero_after_discount' | 'outlier_price' }[] = [];
   for (const candidate of all) {
+    // 再処理で古い候補が渡っても、店頭価格とPelekaの比較元にエクストレカPSAを残さない。
+    if (candidate.source === 'extoreca' && candidate.productType !== 'BOX') continue;
     if (candidate.productType === 'PSA10' && !candidate.modelNumber?.trim()) {
       unmatched.push({ candidate, reason: 'missing_model' });
       continue;
@@ -446,26 +445,16 @@ export async function buildTokyoBuybackSnapshot(db: SupabaseClient, now = new Da
   for (const row of blueRocketPsa.skipped) reportIssue?.('データ修正', row.name, 'ブルーロケットと商品マスターの型番・名称を確認してください');
   candidates = candidates.filter(row => row.source !== 'blue_rocket' || row.productType !== 'PSA10')
     .concat(blueRocketPsa.used);
-  const extorecaTabs = await Promise.allSettled([fetchExtorecaBoxSheet(undefined, reportIssue), fetchExtorecaPsaSheet(undefined, reportIssue)]);
   let extorecaBox: ExtorecaRow[] = [];
-  let extorecaPsa: ReturnType<typeof extorecaPsaCandidates> = { used: [], skipped: [] };
-  const extorecaErrors: { box: string | null; psa: string | null } = { box: null, psa: null };
-  if (extorecaTabs[0].status === 'fulfilled') extorecaBox = extorecaTabs[0].value;
-  else extorecaErrors.box = extorecaTabs[0].reason instanceof Error
-    ? extorecaTabs[0].reason.message : String(extorecaTabs[0].reason);
-  if (extorecaTabs[1].status === 'fulfilled') {
-    extorecaPsa = extorecaPsaCandidates(extorecaTabs[1].value, [
-      ...candidates.filter(row => row.source === 'kecak' || row.source === 'blue_rocket'),
-      ...sourceProducts,
-    ]);
-  } else extorecaErrors.psa = extorecaTabs[1].reason instanceof Error
-    ? extorecaTabs[1].reason.message : String(extorecaTabs[1].reason);
-  for (const [tab, error] of Object.entries(extorecaErrors)) if (error) {
-    console.warn('[tokyo-buyback] ' + error);
-    reportIssue?.('エンジニア対応', 'エクストレカ ' + tab, error);
+  let boxError: string | null = null;
+  try {
+    extorecaBox = (await fetchExtorecaBoxSheet(undefined, reportIssue)).filter(row => row.productType === 'BOX');
+  } catch (error) {
+    boxError = error instanceof Error ? error.message : String(error);
+    console.warn('[tokyo-buyback] ' + boxError);
+    reportIssue?.('エンジニア対応', 'エクストレカ box', boxError);
   }
-  for (const row of extorecaPsa.skipped) reportIssue?.('データ修正', row.name, 'エクストレカPSAの型番・名称を確認してください');
-  candidates.push(...[...extorecaBox, ...extorecaPsa.used].map(row => ({
+  candidates.push(...extorecaBox.map(row => ({
     source: 'extoreca' as const, id: row.id, franchise: 'Pokemon', name: row.name, modelNumber: row.modelNumber,
     productType: row.productType, sourcePrice: row.price, imageUrl: null, observedAt: fetchedAt,
   })));
@@ -510,8 +499,8 @@ export async function buildTokyoBuybackSnapshot(db: SupabaseClient, now = new Da
           excluded_quantity_unavailable_count: quantityFiltered.excluded.filter(offer => offer.quantity_exclusion_reason === 'quantity_api_unavailable').length,
           excluded: quantityFiltered.excluded } },
       extoreca: {
-        box: { url: EXTORECA_BOX_SHEET_URL, used: extorecaBox.length, error: extorecaErrors.box },
-        psa: { url: EXTORECA_PSA_SHEET_URL, used: extorecaPsa.used.length, skipped: extorecaPsa.skipped, error: extorecaErrors.psa },
+        box: { url: EXTORECA_BOX_SHEET_URL, used: extorecaBox.length, error: boxError },
+        psa: { enabled: false, used: 0, skipped: [], error: null },
       },
       price_sources: result.priceSources,
       matched_count: result.products.length, unmatched_count: result.unmatched.length, unmatched: result.unmatched } }, products: result.products };

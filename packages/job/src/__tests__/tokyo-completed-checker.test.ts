@@ -129,6 +129,9 @@ test('the snapshot path requests checker shops 11/73 and exactly the two officia
 });
 
 test('publishes both eligible branches to Peleka while keeping the Haraka store price', async () => {
+  jest.mocked(fetchExtorecaPsaSheet).mockResolvedValue([
+    { id: 'sheet:psa10:2', name: 'カイ', modelNumber: '236/172', price: 200000, productType: 'PSA10' },
+  ]);
   const result = await buildTokyoBuybackSnapshot(database(), now);
   const product = result.products.find(row => row.product_type === 'psa')!;
   const savedCard = { id: 'card', source_shinsoku_id: product.id, image_url: 'https://example.test/card.png',
@@ -140,6 +143,8 @@ test('publishes both eligible branches to Peleka while keeping the Haraka store 
     from: () => ({ select: () => ({ eq: () => ({ in: async () => ({ data: [product] }) }) }) }),
   };
   const payload = await buildCurrentTokyoPelekaCatalog(db, 'run');
+  expect(fetchExtorecaPsaSheet).not.toHaveBeenCalled();
+  expect(payload.products[0].pricingSources.map(row => row.source)).not.toContain('extoreca');
   expect(payload.products[0].priceHigh).toBe(product.price_high);
   expect(payload.products[0].pricingSources.find(origin => origin.source === 'blue_rocket')).toEqual({
     source: 'blue_rocket', rawPrice: 125000, baselineHighRate: .1, baselineHighPrice: 112000,
@@ -290,14 +295,34 @@ test('a different language sharing the model number does not inherit the base ca
   expect(result.snapshot.report.blue_rocket_psa).toMatchObject({ used: 0, skipped: [{ name: 'カイ(中国語版)' }] });
 });
 
-test('an Extoreca tab failure is explicit while the other tab joins the comparison', async () => {
-  jest.mocked(fetchExtorecaBoxSheet).mockRejectedValue(new Error('エクストレカBOX表の取得失敗: HTTP 503'));
-  jest.mocked(fetchExtorecaPsaSheet).mockResolvedValue([
-    { id: 'sheet:psa10:2', name: 'カイ', modelNumber: '236/172', price: 140000, productType: 'PSA10' },
+test('Tokyo fetches only Extoreca BOX and counts only BOX quotes', async () => {
+  jest.mocked(fetchExtorecaBoxSheet).mockResolvedValue([
+    { id: 'sheet:box:2', name: 'テラスタルフェスex', modelNumber: null, price: 54000, productType: 'BOX' },
+    { id: 'unexpected', name: 'カイ', modelNumber: '236/172', price: 200000, productType: 'PSA10' },
   ]);
   const result = await buildTokyoBuybackSnapshot(database(), now);
-  expect(result.products[0]).toMatchObject({ source_price: 140000, selected_high_source: 'extoreca', price_high: 126000 });
-  expect(result.snapshot.report.extoreca).toMatchObject({ box: { error: expect.stringContaining('HTTP 503') }, psa: { used: 1 } });
+  expect(fetchExtorecaBoxSheet).toHaveBeenCalledTimes(1);
+  expect(fetchExtorecaPsaSheet).not.toHaveBeenCalled();
+  expect(result.snapshot.report.source_counts.extoreca).toBe(1);
+  expect(result.snapshot.report.extoreca).toMatchObject({
+    box: { used: 1, error: null }, psa: { enabled: false, used: 0, error: null },
+  });
+  expect(result.products.find(p => p.product_type === 'box')).toMatchObject({
+    selected_high_source: 'extoreca', price_high: 48000,
+  });
+  expect(result.products.find(p => p.product_type === 'psa')).toMatchObject({
+    selected_high_source: 'kecak', source_price: 130000,
+  });
+});
+
+test('a BOX failure is reported without falling back to Extoreca PSA', async () => {
+  jest.mocked(fetchExtorecaBoxSheet).mockRejectedValue(new Error('エクストレカBOX表の取得失敗: HTTP 503'));
+  const report = jest.fn();
+  const result = await buildTokyoBuybackSnapshot(database(), now, undefined, report);
+  expect(fetchExtorecaPsaSheet).not.toHaveBeenCalled();
+  expect(result.snapshot.report.extoreca.box.error).toContain('HTTP 503');
+  expect(report).toHaveBeenCalledWith('エンジニア対応', 'エクストレカ box', expect.stringContaining('HTTP 503'));
+  expect(result.products.map(p => p.selected_high_source)).toEqual(['kecak', 'blue_rocket']);
 });
 
 test('invalid price-age configuration fails before any API fetch', async () => {
