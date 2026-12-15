@@ -1,3 +1,4 @@
+import { attachAsk, matchesAsk } from '../lib/high-ask.js';
 import { RunIssues } from '../lib/run-issues.js';
 /**
  * Generate ジョブ — 画像生成パイプライン
@@ -315,13 +316,17 @@ export async function runGenerate() {
     let postalPageCount: number | undefined;
     let emptyPostalCatalog = false;
     let postalIncomplete = false;
+    const ask = tokyoSnapshot
+      ? await attachAsk(supabase,STORE_NAME,run.id,[displayDate.year,displayDate.month,displayDate.day].join('-'),async()=>[
+        await getRequiredEnvOrSecret('PELEKA_TOKYO_CATALOG_URL'),await getRequiredEnvOrSecret('PELEKA_TOKYO_CATALOG_TOKEN')
+      ]).catch(e=>{issues.report('エンジニア対応','高額ASK',String(e));return []}) : [];
     const plannedCardIds = new Set<string>();
     for (const franchise of FRANCHISES) {
       const currentPriceCards = pricedCardsByFranchise.get(franchise) ?? [];
       if (currentPriceCards.length === 0) continue;
 
       // 価格フィルター（sync と同じロジック）
-      const validCards = currentPriceCards.filter(
+      const validCards = currentPriceCards.filter(card=>!matchesAsk(ask,card)).filter(
         c => c.tag && c.price_high != null && c.price_high > 0 && c.price_low != null && c.price_low > 0,
       );
       const priceMissing = currentPriceCards.filter(c => c.tag && (!c.price_high || !c.price_low));
@@ -792,7 +797,8 @@ export async function runGenerate() {
         const postalSnapshot = await fetchTokyoPelekaPostalSnapshot(endpoint, token, expected, reportPostal);
         if (postalSnapshot.snapshotId !== run.tokyo_snapshot_id) throw new Error('東京郵送の価格スナップショットが一致しません');
         const postalPages = await renderTokyoPelekaPostalPages({
-          supabase, runId: run.id, snapshot: postalSnapshot, boostedSourceIds: boostedSourceIds!,
+          supabase, runId: run.id, snapshot: {...postalSnapshot,
+            products: postalSnapshot.products.filter(product=>!matchesAsk(ask,product))}, boostedSourceIds: boostedSourceIds!,
           preparedCards: [...pricedCardsByFranchise.values()].flat(), cardImageBuffers: tokyoImageBuffers,
           datePath, generationVersion, report: reportPostal,
           publishTogether: async pages => {
