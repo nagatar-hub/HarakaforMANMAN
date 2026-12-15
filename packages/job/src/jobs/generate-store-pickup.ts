@@ -87,7 +87,8 @@ export function selectPickupOffers(listed: ReturnType<typeof matchPickupOrderRow
       name: card.card_name, number: card.list_no, grade: card.grade, price: saved.high, reference, offers };
     if (reference == null || reference <= 0 || saved.high <= reference) continue;
     matched.push({ card: { ...card, price_high: saved.high, price_low: saved.low }, franchise: product.franchise,
-      price: saved.high, reference, category, boxPriceLowEnabled: saved.boxPriceLowEnabled });
+      price: saved.high, reference, category, boxPriceLowEnabled: saved.boxPriceLowEnabled,
+      comparedStores: new Set(offers.map(q => q.outlet)).size });
   }
   return { matched, referencePrices };
 }
