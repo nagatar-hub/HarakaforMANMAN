@@ -79,7 +79,7 @@ def opening_frame(page, font, stage, logo):
     else:
         ribbon(399, "買取チェッカー比べ", 87)
         label(746, "最高値", 316, gold=True, stroke=5)
-        label(1048, f"{count}より高く買取", 108, stroke=1)
+        label(1048, "本日の買取表", 108, stroke=1)
         rule(1160)
         label(1245, "売る前に、金額だけでも", 51, "#ffe7a9")
 
