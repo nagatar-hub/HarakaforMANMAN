@@ -468,13 +468,13 @@ export default function GalleryDateClient({ date, enableStorePickups }: { date: 
                                 <p className="text-base font-semibold text-text-primary break-words" title={label}>{label}</p>
                                 <p className="text-sm text-text-secondary mt-0.5">{page.card_ids.length}枚</p>
                               </div>
-                              <button
+                              {!label.includes('高額ASK買取表') && <button
                                 onClick={(e) => { e.stopPropagation(); setDetailPageId(page.id); }}
                                 className="flex-shrink-0 whitespace-nowrap text-xs px-3 py-1.5 rounded-lg border border-border-card text-text-secondary hover:bg-warm-100 hover:text-text-primary transition-colors"
                                 title="データ詳細"
                               >
                                 詳細
-                              </button>
+                              </button>}
                             </div>
                           </div>
                           );
