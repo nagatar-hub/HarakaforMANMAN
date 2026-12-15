@@ -2,6 +2,7 @@ import { FRANCHISES, planTokyoBoxPages, tokyoLayoutType, type Franchise, type La
 import type { StoreQuote } from './store-pickup-quotes.js';
 
 export type PickupOffer = {
+  comparedStores?: number;
   card: PreparedCardRow; franchise: Franchise; category: string; price: number; reference: number; boxPriceLowEnabled: boolean;
 };
 export type PickupPlan = { franchise: Franchise; category: string; grade: string; pageTitle: string;

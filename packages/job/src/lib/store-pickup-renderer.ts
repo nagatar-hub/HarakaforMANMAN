@@ -75,7 +75,11 @@ export async function createPickupRenderer(db: SupabaseClient<Database>, cachedI
     const file = [String(index + 1).padStart(2, '0'), FRANCHISE_STORAGE_SLUG[plan.franchise], category, digest].join('-') + '.png';
     const renderVideo = () => renderStorePickupVideo({
       sheet: image,
-      cards: plan.items.map(({ card, price, reference }) => ({ image: images.get(card.id)!, price, reference })),
+      cards: plan.items.map(({ card, price, reference, comparedStores }) => ({
+        image: images.get(card.id)!, price, reference, comparedStores,
+        name: card.card_name,
+        details: [card.list_no && !/^'?-$/u.test(card.list_no) ? card.list_no : '', plan.grade].filter(Boolean).join(' '),
+      })),
       cardBack: plan.franchise === 'Pokemon' ? undefined : back,
       checkedAt,
     });

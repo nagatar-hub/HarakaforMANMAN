@@ -148,7 +148,8 @@ test.each(['publish', 'one-card', 'two-cards', 'tie', 'video-render-failed', 'vi
     }
     if (uploaded.length && count >= 3) {
       expect(renderVideo).toHaveBeenCalledWith({ sheet: uploaded[0], checkedAt: now, cardBack: undefined,
-        cards: products.map(() => ({ image: png, price: 50000, reference })) });
+        cards: products.map(p => ({ image: png, price: 50000, reference,
+          name: p.name, details: p.number + ' PSA10', comparedStores: 1 })) });
       if (uploaded.length === 2) expect(uploaded[1]).toEqual(mp4);
     } else {
       expect(renderVideo).not.toHaveBeenCalled();

@@ -1,7 +1,7 @@
 """Render one Tokyo Manman (manman-akihabara) store-pickup page as a video.
 
 Black x gold luxury stage, deliberately different motion from the Oripark
-left-slide: buyback table thumbnail -> dark stage; per card: the back flies
+left-slide: pickup cover -> dark stage; per card: the back flies
 up from below, spins 1.5 turns decelerating to the face, the price pops in,
 a short hold, then card + price plate burst into gold light particles while
 the next card already launches underneath. The last card's particles do not
@@ -12,7 +12,7 @@ footnotes on the end card).
 
 Input contract (same shape as the Oripark production renderer in
 harakawebapp packages/job):  python3 render.py <directory>
-  <directory>/sheet.png    buyback table image (opening thumbnail)
+  <directory>/sheet.png    buyback table fallback for pages without opening data
   <directory>/<i>.img      card face images, i = 0..n-1, in page order
   <directory>/back.img     optional card back (defaults to the bundled
                            Pokemon back in the private media directory)
@@ -830,8 +830,6 @@ def setup(directory):
     STARTS = [FIRST_LAUNCH + i * CYCLE for i in range(len(ITEMS))]
     TOTAL = STARTS[-1] + burst_time(len(ITEMS) - 1) + END_TAIL
     STAGE = stage()
-    TABLE = (load_image(DIRECTORY / "cover.png").resize((W, H), Image.Resampling.LANCZOS)
-             if MODE == "compilation" else table_frame())
     FACES = [_card_tile(load_image(DIRECTORY / f"{i}.img")) for i in order]
     back_path = DIRECTORY / "back.img"
     back = load_image(back_path if back_path.exists() else ASSETS / "card-back.jpg")
@@ -855,6 +853,14 @@ def setup(directory):
         logo = logo.convert("RGBA")
     LOGO = logo.resize((LOGO_W, round(LOGO_W * logo.height / logo.width)),
                        Image.Resampling.LANCZOS)
+    del logo
+    if MODE == "compilation":
+        TABLE = load_image(DIRECTORY / "cover.png").resize((W, H), Image.Resampling.LANCZOS)
+    elif page.get("opening"):
+        from x_cover import opening_frame
+        TABLE = opening_frame(page, font, STAGE, LOGO)
+    else:
+        TABLE = table_frame()
     ys, xs = np.where(np.asarray(LOGO.getchannel("A")) > 140)
     rng = random.Random(2026)
     LOGO_TARGETS = [(540 - LOGO.width / 2 + xs[k], LOGO_CY - LOGO.height / 2 + ys[k])

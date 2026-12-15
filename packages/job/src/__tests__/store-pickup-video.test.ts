@@ -1,6 +1,6 @@
 import { access, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { renderPickupCompilation, renderStorePickupVideo, PICKUP_VIDEO_CREDIT } from '../lib/store-pickup-video.js';
+import { pickupOpening, renderPickupCompilation, renderStorePickupVideo, PICKUP_VIDEO_CREDIT } from '../lib/store-pickup-video.js';
 
 jest.mock('node:child_process', () => ({ execFile: jest.fn() }));
 const encode: jest.Mock = require('node:child_process').execFile;
@@ -15,6 +15,37 @@ const input = {
 };
 
 beforeEach(() => encode.mockReset());
+
+test('opening counts only matched stores and highlights the biggest gap from 10,000 yen in JST', () => {
+  const cards = input.cards.map((c, i) => ({ ...c, name: 'card ' + i, details: 'PSA10', comparedStores: i + 1 }));
+  cards[1].reference = cards[1].price - 9999;
+  expect(pickupOpening(cards, input.checkedAt)).toEqual({date:'2026-12-11', minStores:1, maxStores:2});
+  cards[1].reference--;
+  expect(pickupOpening(cards, input.checkedAt)?.highlight).toEqual({
+    name:'card 1', details:'PSA10', price:66000, reference:56000, stores:2,
+  });
+  expect(pickupOpening([{...cards[0], comparedStores:0}], input.checkedAt)).toBeUndefined();
+  expect(pickupOpening([{...cards[0], price:cards[0].reference}], input.checkedAt)).toBeUndefined();
+});
+
+test('writes the page highlight without sorting the video or splitting the name at spaces', async () => {
+  const cards = input.cards.map((card, i) => ({
+    ...card, name: i ? '誕生 25th BOX' : 'PSA10', details: i ? 'BOX' : 'PSA10',
+    comparedStores: i + 2, reference: i ? 51000 : 64000,
+  }));
+  encode.mockImplementation((_python, [_renderer, dir], _options, callback) => {
+    (async () => {
+      const page = JSON.parse(await readFile(join(dir, 'page.json'), 'utf8'));
+      expect(page.opening).toEqual({
+        date: '2026-12-11', minStores: 2, maxStores: 3,
+        highlight: { name: '誕生 25th BOX', details: 'BOX', price: 66000, reference: 51000, stores: 3 },
+      });
+      expect(page.cards).toEqual([{price:77000, reference:64000}, {price:66000, reference:51000}]);
+      await writeFile(join(dir, 'video.mp4'), 'mp4');
+    })().then(() => callback(null, ''), callback);
+  });
+  await renderStorePickupVideo({ ...input, cards });
+});
 
 test('passes the current sheet, back, price pairs in page order and JST clock to the renderer', async () => {
   let directory = '';
