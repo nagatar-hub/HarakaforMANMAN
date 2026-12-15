@@ -248,6 +248,20 @@ galleryRoutes.get('/gallery/images', async (c) => {
     };
   });
 
+  const numbered = pages as Record<string, unknown>[];
+  if (!franchise || franchise === 'Pokemon') {
+    const ids = [...new Set(numbered.map(p=>String(p.run_id)))];
+    if (ids.length) {
+      const {data:extra,error:askError} = await (supabase as import('@supabase/supabase-js').SupabaseClient)
+        .from('haraka_ask_runs').select('run_id,pages,created_at').eq('store',STORE_NAME).in('run_id',ids);
+      if (askError) console.error('[ASK]',askError.message);
+      for (const row of extra ?? []) {
+        const parent = numbered.find(p=>p.run_id===row.run_id);
+        for (const sheet of row.pages) numbered.push({...sheet, id:row.run_id+'-'+sheet.id,
+          run_id:row.run_id,created_at:row.created_at,run_started_at:parent?.run_started_at,is_ask:true});
+      }
+    }
+  }
   return c.json(pages);
 });
 
