@@ -1,4 +1,5 @@
 import { attachAsk, matchesAsk } from '../lib/high-ask.js';
+import { loadKecakDuplicates } from '../lib/kecak-duplicates.js';
 import { RunIssues } from '../lib/run-issues.js';
 /**
  * Generate ジョブ — 画像生成パイプライン
@@ -309,9 +310,6 @@ export async function runGenerate() {
       .join(', ');
     console.log(`[generate] 商材別減額率: ${psaRateSummary || '未設定（prepared_card の価格を使用）'}`);
 
-    // 旧 generated_page を全削除
-    await supabase.from('generated_page').delete().eq('run_id', run.id);
-
     let totalPages = 0;
     let postalPageCount: number | undefined;
     let emptyPostalCatalog = false;
@@ -320,13 +318,18 @@ export async function runGenerate() {
       ? await attachAsk(supabase,STORE_NAME,run.id,[displayDate.year,displayDate.month,displayDate.day].join('-'),async()=>[
         await getRequiredEnvOrSecret('PELEKA_TOKYO_CATALOG_URL'),await getRequiredEnvOrSecret('PELEKA_TOKYO_CATALOG_TOKEN')
       ]).catch(e=>{issues.report('エンジニア対応','高額ASK',String(e));return []}) : [];
+    const duplicates = tokyoSnapshot ? await loadKecakDuplicates(supabase,
+      [displayDate.year,displayDate.month,displayDate.day].join('-'),run.id,run.tokyo_snapshot_id!,
+      (pricedCardsByFranchise.get('Pokemon') ?? []).filter(c=>c.tag && c.price_high && c.price_low)) : new Set<string>();
+    await supabase.from('generated_page').delete().eq('run_id', run.id);
     const plannedCardIds = new Set<string>();
     for (const franchise of FRANCHISES) {
       const currentPriceCards = pricedCardsByFranchise.get(franchise) ?? [];
       if (currentPriceCards.length === 0) continue;
 
       // 価格フィルター（sync と同じロジック）
-      const validCards = currentPriceCards.filter(card=>!matchesAsk(ask,card)).filter(
+      const validCards = currentPriceCards.filter(card=>!matchesAsk(ask,card)
+        && !(card.franchise==='Pokemon' && card.source_shinsoku_id && duplicates.has(card.source_shinsoku_id))).filter(
         c => c.tag && c.price_high != null && c.price_high > 0 && c.price_low != null && c.price_low > 0,
       );
       const priceMissing = currentPriceCards.filter(c => c.tag && (!c.price_high || !c.price_low));
