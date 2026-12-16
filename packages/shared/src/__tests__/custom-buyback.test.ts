@@ -1,9 +1,23 @@
 import {
+  customTemplateKinds, customTemplates,
   isCustomBuybackCatalogCard,
   planCustomBuybackPages,
   selectCustomLayoutCombination,
   tokyoBusinessDate,
 } from '../lib/custom-buyback';
+
+test('Tokyo postal PSA uses the standard paper only if postal PSA is missing',()=>{
+  const sheet={store:'manman-akihabara',kind:'postal',product_type:'psa'} as const;
+  const normal={slug:'grid_8',kind:'store',is_active:true} as const;
+  const box={slug:'box_1',kind:'postal',is_active:true} as const;
+  const postal={...normal,kind:'postal'} as const;
+  expect(customTemplateKinds(sheet)).toEqual(['postal','store']);
+  expect(customTemplates(sheet,[box,normal])).toEqual([normal]);
+  expect(customTemplates(sheet,[box,normal,postal])).toEqual([box,postal]);
+  expect(customTemplates({...sheet,product_type:'box'},[box,normal])).toEqual([box]);
+  expect(customTemplates({...sheet,store:'oripark'},[box,normal])).toEqual([box]);
+  expect(customTemplates({...sheet,kind:'store'},[box,normal])).toEqual([normal]);
+});
 
 const slots = [1, 2, 3, 4, 6, 8, 9, 12, 15, 20];
 const layouts = slots.flatMap((totalSlots) => [

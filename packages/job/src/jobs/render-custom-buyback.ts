@@ -6,6 +6,7 @@ import { RunIssues } from '../lib/run-issues.js';
 import sharp from 'sharp';
 import { stampPostalIdentifier } from '../lib/tokyo-postal-identifier.js';
 import {
+  customTemplateKinds, customTemplates,
   planCustomBuybackPages,
 } from '@haraka/shared';
 import type {
@@ -144,7 +145,7 @@ async function renderSheet(supabase: Supabase, sheet: CustomBuybackSheetRow, rev
     supabase.from('layout_template').select('*')
       .eq('store', STORE_NAME)
       .eq('franchise', sheet.franchise)
-      .eq('kind', sheet.kind)
+      .in('kind', customTemplateKinds(sheet))
       .eq('is_active', true)
       .returns<LayoutTemplateRow[]>(),
     supabase.from('asset_profile').select('*')
@@ -161,7 +162,7 @@ async function renderSheet(supabase: Supabase, sheet: CustomBuybackSheetRow, rev
     issues.report('データ修正', item.card_name, '表示価格と募集数を確認してください');
     return false;
   });
-  const layouts = layoutsResult.data ?? [];
+  const layouts = customTemplates(sheet, layoutsResult.data ?? []);
   const profile = profilesResult.data?.[0];
   if (items.length === 0) throw new Error('カードが1件もありません');
   if (!profile) throw new Error(`asset_profile がありません: ${sheet.franchise}`);
