@@ -8,6 +8,7 @@ import { jstDay } from '../lib/generation-date.js';
 import { highestReference, pickupCategory, planStorePickup, referenceNote, type PickupOffer } from '../lib/store-market-pickup.js';
 import { fetchStorePickupQuotes, indexStoreQuotes } from '../lib/store-pickup-quotes.js';
 import { createPickupRenderer } from '../lib/store-pickup-renderer.js';
+import { planPickupSummaries } from '../lib/pickup-summary.js';
 import { MIN_PICKUP_VIDEO_CARDS, PICKUP_VIDEO_CREDIT } from '../lib/store-pickup-video.js';
 import { compilationFiles, encodePickupInputs, INPUT_BUCKET } from './render-pickup-compilation.js';
 import { fetchMetadataAccessToken, runCloudRunJob } from '../lib/cloud-run.js';
@@ -146,7 +147,7 @@ export async function generateStorePickup(runId: string | undefined, options: {
   const destination = options.localOutput ? join(options.localOutput, date) : undefined;
   if (destination) await mkdir(destination, { recursive: true });
   const issues = new RunIssues([STORE, '店頭ピックアップ動画', runId].join(' '));
-  async function saveMedia(index: number, file: string, content: Buffer, type: 'image/png' | 'video/mp4') {
+  async function saveMedia(index: number | `summary-${number}`, file: string, content: Buffer, type: 'image/png' | 'video/mp4') {
     if (destination) {
       const temporary = join(destination, editionId + '.part');
       try {
@@ -164,9 +165,11 @@ export async function generateStorePickup(runId: string | undefined, options: {
   }
   try {
     const pages = [];
+    const summaryPages: {file:string; franchise:string; grade:string; ids:string[]}[] = [];
     if (matched.length) {
       const renderer = await createPickupRenderer(db, options.cardImages, options.rarityIcons);
-      for (const [index, plan] of planStorePickup(matched, renderer.layouts).entries()) {
+      const plans = planStorePickup(matched, renderer.layouts);
+      for (const [index, plan] of plans.entries()) {
         const { image, page, renderVideo, compilationCards } = await renderer.render(plan, index, publication.sourceDate, checkedAt);
         await saveMedia(index, page.file, image, 'image/png');
         let video: { videoFile: string; videoCredit: string } | undefined;
@@ -196,6 +199,21 @@ export async function generateStorePickup(runId: string | undefined, options: {
         }
         pages.push({ ...page, ...video });
       }
+      // Keep this derivative out of the source pages, video inputs and delivery count.
+      const start = staged.length;
+      try {
+        for (const [index, plan] of planPickupSummaries(plans, renderer.layouts).entries()) {
+          const { image, page } = await renderer.render(plan, index, publication.sourceDate, checkedAt, true);
+          const file = 'summary-' + page.file;
+          await saveMedia(`summary-${index}`, file, image, 'image/png');
+          summaryPages.push({file, franchise: page.franchise, grade: page.grade, ids: page.ids});
+        }
+      } catch (error) {
+        if (destination) throw error;
+        summaryPages.length = 0;
+        await discardUnpublishedMedia(db, editionId, staged.slice(start));
+        issues.report('エンジニア対応', 'ピックアップ20点まとめ', String(error));
+      }
     }
     if (JSON.stringify(await readPages()) !== JSON.stringify(before)) throw new Error('照合中に店頭表が更新されました');
     const requestId = randomUUID();
@@ -210,6 +228,7 @@ export async function generateStorePickup(runId: string | undefined, options: {
     }
     const manifest = { ...(tiktok ? { tiktok } : {}), ...(!destination && pages.length && inputsComplete ? {compilationInputs:true} : {}), editionId, runId, orderListImportId: run.order_list_import_id, startedAt: run.started_at,
       date, sourceDate: publication.sourceDate, checkedAt, note, storePageVersions: publication.storePageVersions, pages,
+      ...(summaryPages.length ? { summaryPages } : {}),
       ...(options.delivery ? {delivery: options.delivery} : {}) };
     if (destination) {
       await writeFile(join(destination, '一覧コピー.txt'), formatPickupCopy(pages.map(page => ({ ...page, note }))));

@@ -151,11 +151,12 @@ test('動画の再生・保存・一括ZIPは公開版に記録したファイ�
     { file: '01-ピカチュウ.png', videoFile: '01-ピカチュウ #1.mp4' },
     { file: '02-サポート.png' },
   ];
+  const summaryPages = [{file:'summary-01-pokemon-20点まとめ-1234567812345678.png'}];
   t.mock.method(globalThis, 'fetch', async (input: Parameters<typeof fetch>[0]) => {
     const url = new URL(new Request(input).url);
     if (url.pathname.endsWith('/tokyo_store_pickup_edition')) {
       assert.equal(url.searchParams.get('id'), 'eq.' + editionId);
-      return Response.json([{ ...edition, manifest: { ...edition.manifest, pages } }]);
+      return Response.json([{ ...edition, manifest: { ...edition.manifest, pages, summaryPages } }]);
     }
     assert(url.pathname.startsWith(path));
     return new Response(url.pathname.slice(path.length));
@@ -175,6 +176,12 @@ test('動画の再生・保存・一括ZIPは公開版に記録したファイ�
     assert.equal(await archive.file(pages[0].videoFile!)!.async('string'), '0.mp4');
     assert.equal(await archive.file(pages[1].file)!.async('string'), '1.png');
   }
+  const summary = await storePickupRoutes.request(root + encodeURIComponent(summaryPages[0].file) + '?download=1');
+  assert.equal(new URL(summary.headers.get('location')!).pathname, path + 'summary-0.png');
+  const batch = await JSZip.loadAsync(await (await storePickupRoutes.request(root+'summary.zip')).arrayBuffer(),{ checkCRC32:true });
+  assert.deepEqual(Object.keys(batch.files),[summaryPages[0].file]);
+  assert.equal(await batch.file(summaryPages[0].file)!.async('string'),'summary-0.png');
+  assert.equal((await storePickupRoutes.request(root+'summary-99.png')).status,404);
   pages[0].videoFile = '../escaped.mp4';
   assert.equal((await storePickupRoutes.request(root + 'pickup.zip')).status, 404);
 });

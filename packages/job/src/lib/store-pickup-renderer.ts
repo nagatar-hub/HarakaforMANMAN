@@ -8,6 +8,7 @@ import { composePage } from './image-composer.js';
 import { pickupCopyLine, type PickupPlan } from './store-market-pickup.js';
 import { renderStorePickupVideo } from './store-pickup-video.js';
 import { prepareTokyoRenderableCards } from './tokyo-renderable-cards.js';
+import { pickupSummaryPaper } from './pickup-summary.js';
 
 async function addPickupBanners(image: Buffer) {
   const { width } = await sharp(image).metadata();
@@ -57,19 +58,24 @@ export async function createPickupRenderer(db: SupabaseClient<Database>, cachedI
     assets.set(key, buffer);
     return buffer;
   }
-  async function render(plan: PickupPlan, index: number, sourceDate: string, checkedAt: string) {
+  const faces = new Map<string, Buffer>(cachedImages);
+  const papers = new Map<string, Buffer>();
+  async function render(plan: PickupPlan, index: number, sourceDate: string, checkedAt: string, summary = false) {
     const profile = profiles.data.find(row => row.franchise === plan.franchise);
     if (!profile) throw new Error('東京店頭プロファイルがありません: ' + plan.franchise);
     const cards = plan.items.map(o => o.card);
-    const missing = cards.filter(card => !cachedImages?.has(card.id));
+    const missing = cards.filter(card => !faces.has(card.id));
     const images = missing.length ? (await prepareTokyoRenderableCards(missing)).buffers : new Map<string, Buffer>();
     for (const card of cards) {
-      const cached = cachedImages?.get(card.id);
+      const cached = faces.get(card.id);
       if (cached) images.set(card.id, cached);
       if (!images.has(card.id)) throw new Error('店頭商品の画像を確認できません: ' + card.card_name);
+      faces.set(card.id, images.get(card.id)!);
     }
     const [template, back] = await Promise.all([asset(plan.layout.template_storage_path, null), asset(plan.layout.card_back_storage_path, profile.card_back_image)]);
-    const image = await renderPickupImage(plan, profile, template, back, images, sourceDate, rarityIcons);
+    const key = plan.franchise + '/' + plan.grade;
+    if (summary && !papers.has(key)) papers.set(key, await pickupSummaryPaper(template, plan));
+    const image = await renderPickupImage(plan, profile, summary ? papers.get(key)! : template, back, images, sourceDate, rarityIcons);
     const digest = createHash('sha256').update(image).digest('hex').slice(0, 16);
     const category = plan.category.replace(/[^\p{L}\p{N}ー・_-]/gu, '_');
     const file = [String(index + 1).padStart(2, '0'), FRANCHISE_STORAGE_SLUG[plan.franchise], category, digest].join('-') + '.png';
