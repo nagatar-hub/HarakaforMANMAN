@@ -113,7 +113,6 @@ def opening_frame(page, font, stage, logo):
     day = date.fromisoformat(info["date"])
     low, high = info["minStores"], info["maxStores"]
     count = f"{low}店" if low == high else f"{low}〜{high}店"
-    highlight = info.get("highlight")
 
     def label(y, value, size, color="#fffaf0", width=920, stroke=0, x=540):
         value = " ".join(value.split())
@@ -127,25 +126,9 @@ def opening_frame(page, font, stage, logo):
             draw.line((540+sign*gap, y, x, y), fill="#f3c45e", width=3)
             draw.polygon([(x, y-9), (x+9, y), (x, y+9), (x-9, y)], fill="#ffe2a0")
 
-    if highlight:
-        name, details = highlight["name"], highlight.get("details") or ""
-        title = f"{name}  {details}".strip()
-        if details and font(46).getlength(title) > 920:
-            label(85, name, 48)
-            label(139, details, 42, "#ffeb9f")
-        else:
-            label(110, title, 64)
-        label(221, "満満の店頭買取額", 52, "#ffeb9f", x=340)
-        label(335, f"¥{highlight['price']:,}", 140, "#ffdf62", 545, 2, x=340)
-        label(193, f"比較{highlight['stores']}店の最高額", 41, width=364, x=824)
-        label(258, f"¥{highlight['reference']:,}", 67, width=364, x=824)
-        delta = highlight["price"] - highlight["reference"]
-        draw.rectangle((632, 309, 1016, 404), fill="#d00b0c")
-        label(355, f"＋¥{delta:,}", 75, "#ffffff", 354, 1, x=824)
-    else:
-        _crown(img)
-        rule(350, 314)
-        label(350, "本日の買取表", 91, "#ffeb9f", stroke=1)
+    _crown(img)
+    rule(350, 314)
+    label(350, "本日の買取表", 91, "#ffeb9f", stroke=1)
 
     # Keep all four identifiers inside the central square (y=420..1500).
     img.paste(_gradient((1080, 130), "#a30105", "#ed1114", "#cc0004", "#910003"), (0, 442))

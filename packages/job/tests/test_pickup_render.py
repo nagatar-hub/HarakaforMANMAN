@@ -12,33 +12,29 @@ import x_cover
 
 
 class PickupOpeningTest(unittest.TestCase):
-    def test_price_and_standard_intros_leave_the_stage_untouched(self):
+    def test_legacy_price_highlight_keeps_the_same_crown_cover_and_stage(self):
         stage = Image.new("RGB", (1080, 1920), "#0d0908")
         logo = Image.new("RGBA", (451, 190), "#ebc252")
         info = {"date": "2026-12-16", "minStores": 2, "maxStores": 7}
         page = {"opening": info, "checkedTime": "09:02"}
         original = stage.tobytes()
         standard = x_cover.opening_frame(page, render.font, stage, logo)
-        info["highlight"] = {"name": "長い商品名 " * 6, "details": "010/100 PSA10",
+        info["highlight"] = {"name": "リザードン", "details": "010/100 PSA10",
                              "price": 1020000, "reference": 1000000, "stores": 4}
         with patch.object(x_cover, "_ink", wraps=x_cover._ink) as ink:
-            price = x_cover.opening_frame(page, render.font, stage, logo)
+            legacy = x_cover.opening_frame(page, render.font, stage, logo)
         labels = {call.args[1] for call in ink.call_args_list}
-        self.assertTrue({"買取チェッカー調べ", "最高値", "12/16", "水", "010/100 PSA10",
-                         "¥1,020,000", "¥1,000,000", "＋¥20,000"} <= labels)
+        self.assertTrue({"本日の買取表", "買取チェッカー調べ", "最高値", "12/16", "水"} <= labels)
+        self.assertFalse(any("¥" in text or "リザードン" in text for text in labels))
         self.assertTrue(any("2〜7店" in text and "09:02" in text for text in labels))
         self.assertEqual(stage.tobytes(), original)
-        self.assertNotEqual(standard.tobytes(), price.tobytes())
-        # A center crop must give the same brand, source, headline and date in both modes.
-        square = (0, 420, 1080, 1500)
-        self.assertIsNone(ImageChops.difference(standard.crop(square), price.crop(square)).getbbox())
+        self.assertIsNone(ImageChops.difference(standard, legacy).getbbox())
         self.assertEqual(standard.getpixel((540, 1170)), (235, 194, 82))
-        for image in (standard, price):
-            self.assertEqual(image.size, stage.size)
-            self.assertEqual(image.mode, "RGB")
-            with patch.object(render, "TABLE", image):
-                self.assertEqual(render.frame(0).tobytes(), image.tobytes())
-                self.assertEqual(render.frame(26 / 30).tobytes(), image.tobytes())
+        self.assertEqual(standard.size, stage.size)
+        self.assertEqual(standard.mode, "RGB")
+        with patch.object(render, "TABLE", standard):
+            self.assertEqual(render.frame(0).tobytes(), standard.tobytes())
+            self.assertEqual(render.frame(26 / 30).tobytes(), standard.tobytes())
 
     def test_single_digit_date_and_weekday_follow_the_checked_day(self):
         page = {"opening": {"date": "2027-01-01", "minStores": 5, "maxStores": 5},
