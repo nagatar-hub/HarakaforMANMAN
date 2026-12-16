@@ -341,7 +341,7 @@ async function renderOnePage(params: RenderOnePageParams): Promise<CustomBuyback
       totalSlots: layout.total_slots,
     });
 
-    const imageBuffer = sheet.store === 'manman-akihabara' && sheet.product_type === 'box' && sheet.kind === 'postal'
+    const imageBuffer = sheet.store === 'manman-akihabara' && sheet.kind === 'postal'
       ? await stampPostalIdentifier(composed) : composed;
     const safeFranchise = sheet.franchise.replace(/[^a-zA-Z0-9._-]/g, '') || 'franchise';
     const storageKey = `${CUSTOM_BUYBACK_STORAGE_PREFIX}/${sheet.id}/revision_${revision}/${safeFranchise}_${sheet.product_type}_${sheet.kind}_${String(pageIndex + 1).padStart(2, '0')}.png`;
