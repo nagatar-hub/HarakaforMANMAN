@@ -146,7 +146,17 @@ storePickupRoutes.get('/gallery/store-pickups/:id/:file', async c => {
       assets.push({filename:name,path:'stores/'+tokyo+'/store-pickups/'+id+'/'+name,storage});
     }
   }
-  if (file !== 'pickup.zip') {
+  // Separate archive so existing bulk downloads and video counts stay unchanged.
+  if (file.startsWith('summary-') || file === 'summary.zip') {
+    const summaries = edition.manifest.summaryPages;
+    if (!Array.isArray(summaries) || !summaries.length || !summaries.every(page =>
+      typeof page?.file === 'string' && /^summary-[\p{L}\p{N}ー・_-]+\.png$/u.test(page.file))) return c.notFound();
+    assets.length = 0;
+    summaries.forEach((page, index) => assets.push({
+      filename:page.file, path:`stores/${tokyo}/store-pickups/${id}/summary-${index}.png`,
+    }));
+  }
+  if (file !== 'pickup.zip' && file !== 'summary.zip') {
     const asset = assets.find(asset => asset.filename === file);
     if (!asset) return c.notFound();
     if (asset.storage) return servePickupVideo(c.req.raw, file, asset.path, asset.storage, urlFor, c.req.query('download') === '1');
@@ -173,7 +183,7 @@ storePickupRoutes.get('/gallery/store-pickups/:id/:file', async c => {
   stream.pipe(output);
   return new Response(Readable.toWeb(output) as ReadableStream, { headers: {
     'Content-Type': 'application/zip',
-    'Content-Disposition': `attachment; filename="tokyo-store-pickup-${edition.business_date}.zip"`,
+    'Content-Disposition': `attachment; filename="tokyo-store-pickup-${file === 'summary.zip' ? '20-' : ''}${edition.business_date}.zip"`,
     'Cache-Control': 'no-store',
   } });
 });

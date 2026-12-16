@@ -44,6 +44,8 @@ test.each(['publish', 'one-card', 'two-cards', 'tie', 'video-render-failed', 'vi
     const uploaded: Buffer[] = [];
     const removed: { prefixes: string[] }[] = [];
     const inserted: { manifest: { pages: { ids: string[]; file: string; lines: string[]; videoFile?: string; videoCredit?: string }[] }; reference_prices: Record<string, {price: number}> }[] = [];
+    const paper = await sharp({ create:{ width:1240,height:1760,channels:3,background:'white' } }).png().toBuffer();
+    const summaries: Buffer[] = [];
     let pageReads = 0;
     const boundary: typeof fetch = async (input, init) => {
       const request = new Request(input, init);
@@ -57,7 +59,11 @@ test.each(['publish', 'one-card', 'two-cards', 'tie', 'video-render-failed', 'vi
           }
           return Response.json({});
         }
-        if (request.method === 'GET') return new Response(new Uint8Array(png));
+        if (request.method === 'GET') return new Response(new Uint8Array(table === '16.png' ? paper : png));
+        if (table === 'summary-0.png' && request.method === 'POST') {
+          summaries.push(Buffer.from(await request.arrayBuffer()));
+          return Response.json({ Key: url.pathname });
+        }
         if (request.method === 'DELETE') {
           removed.push(await request.json() as { prefixes: string[] });
           return Response.json([]);
@@ -94,7 +100,8 @@ test.each(['publish', 'one-card', 'two-cards', 'tie', 'video-render-failed', 'vi
         case 'order_list_item':
           expect(url.searchParams.get('import_id')).toBe('eq.list');
           return Response.json(products.map(p => ({ id: 'item-' + p.id, franchise: 'Pokemon', excel_product_id: p.excel, match_status: 'matched' })));
-        case 'layout_template': return Response.json([layout]);
+        case 'layout_template': return Response.json([layout, {...layout,slug:'store_20',total_slots:16,template_storage_path:'16.png',
+          layout_config:{...layout.layout_config,dateX:900,dateY:1650}}]);
         case 'asset_profile': return Response.json([{ franchise: 'Pokemon', price_format: '￥{price}', font_family: 'Arial' }]);
         case 'tokyo_store_pickup_edition':
           if (request.method === 'GET') return Response.json(inserted.length ? [{ id: 'published' }] : []);
@@ -115,7 +122,7 @@ test.each(['publish', 'one-card', 'two-cards', 'tie', 'video-render-failed', 'vi
     }
     if (scenario === 'source-changed') {
       expect(inserted).toHaveLength(0);
-      expect(removed.flatMap(body => body.prefixes.map(p => p.split('/').pop()))).toEqual(['0.png','0.mp4']);
+      expect(removed.flatMap(body => body.prefixes.map(p => p.split('/').pop()))).toEqual(['0.png','0.mp4','summary-0.png']);
     } else {
       expect(inserted).toHaveLength(1);
       const failedVideo = scenario === 'video-render-failed' || scenario === 'video-upload-failed';
@@ -124,7 +131,10 @@ test.each(['publish', 'one-card', 'two-cards', 'tie', 'video-render-failed', 'vi
       const pages = inserted[0].manifest.pages;
       if (scenario === 'tie') {
         expect(pages).toEqual([]);
+        expect(inserted[0].manifest).not.toHaveProperty('summaryPages');
       } else {
+        expect(inserted[0].manifest).toMatchObject({summaryPages:[{ids, grade:'PSA10', file:expect.stringMatching(/^summary-.*\.png$/)}]});
+        expect(await sharp(summaries[0]).metadata()).toMatchObject({width:1240,height:1890});
         expect(pages).toHaveLength(1);
         expect(pages[0].ids).toEqual(ids);
         expect(pages[0].lines[0]).toContain('￥50,000');

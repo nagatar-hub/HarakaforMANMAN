@@ -34,6 +34,7 @@ export type PickupEdition = {
   checkedAt: string;
   note?: string;
   pages: PublishedPickup[];
+  summaryPages?: { file:string; franchise:string; grade:string; ids:string[] }[];
 };
 
 export function pickupGalleryPages(
