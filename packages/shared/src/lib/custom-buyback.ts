@@ -3,6 +3,23 @@ import type { CustomBuybackProductType, LayoutTemplateRow, PreparedCardRow } fro
 
 export const CUSTOM_BUYBACK_MAX_ITEMS = 400;
 
+// Tokyo shares its PSA artwork between channels. Keep the original sheet
+// kind for pricing, storage, and the postal mark. Only the paper is shared.
+type SheetLayout = {store: string; kind: 'postal' | 'store'; product_type: CustomBuybackProductType};
+export function customTemplateKinds(sheet: SheetLayout): SheetLayout['kind'][] {
+  return sheet.store === 'manman-akihabara' && sheet.kind === 'postal' && sheet.product_type === 'psa'
+    ? ['postal', 'store'] : [sheet.kind];
+}
+
+export function customTemplates<T extends Pick<LayoutTemplateRow, 'slug'|'kind'|'is_active'>>(
+  sheet: SheetLayout, rows: T[],
+): T[] {
+  const requested = rows.filter(row=>row.kind === sheet.kind);
+  if (customTemplateKinds(sheet).length === 1 ||
+      requested.some(row=>row.is_active && tokyoLayoutType(row.slug) === 'PSA10')) return requested;
+  return rows.filter(row=>row.kind === 'store' && row.is_active && tokyoLayoutType(row.slug) === 'PSA10');
+}
+
 export type CustomBuybackCatalogCard = {
   id: string;
   source: 'prepared_card' | 'kaitori_checker' | 'shinsoku';

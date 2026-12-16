@@ -3,6 +3,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import {
   CUSTOM_BUYBACK_MAX_ITEMS,
   isCustomBuybackCatalogCard,
+  customTemplateKinds, customTemplates,
   planCustomBuybackPages,
   tokyoBusinessDate,
 } from '@haraka/shared';
@@ -453,7 +454,7 @@ async function sheetDetail(supabase: DbClient, sheet: CustomBuybackSheetRow) {
     supabase.from('layout_template').select('*')
       .eq('store', STORE_NAME)
       .eq('franchise', sheet.franchise)
-      .eq('kind', sheet.kind)
+      .in('kind', customTemplateKinds(sheet))
       .eq('is_active', true)
       .returns<LayoutTemplateRow[]>(),
   ]);
@@ -461,7 +462,7 @@ async function sheetDetail(supabase: DbClient, sheet: CustomBuybackSheetRow) {
   if (pagesResult.error) throw new Error(`生成ページ取得失敗: ${pagesResult.error.message}`);
   if (layoutsResult.error) throw new Error(`レイアウト取得失敗: ${layoutsResult.error.message}`);
   const items = itemsResult.data ?? [];
-  const layouts = layoutsResult.data ?? [];
+  const layouts = customTemplates(sheet, layoutsResult.data ?? []);
   const preview = planCustomBuybackPages(items.map((item) => item.id), layouts, sheet.product_type, sheet.store);
   return { sheet, items, pages: pagesResult.data ?? [], layouts, preview };
 }
