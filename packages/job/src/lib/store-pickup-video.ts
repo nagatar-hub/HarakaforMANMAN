@@ -25,13 +25,9 @@ export function pickupOpening(cards: VideoInput['cards'], checkedAt: string) {
   if (!cards.length || cards.some(c => !c.name?.trim() || c.reference <= 0 || c.price <= c.reference)) return undefined;
   const counts = cards.map(c => c.comparedStores ?? 0);
   if (counts.some(n => !Number.isSafeInteger(n) || n < 1)) return undefined;
-  const best = cards.reduce((a, b) => b.price - b.reference > a.price - a.reference ? b : a);
   return {
     date: jstDay(new Date(checkedAt)),
     minStores: Math.min(...counts), maxStores: Math.max(...counts),
-    ...(best.price - best.reference >= 10_000 ? { highlight: {
-      name: best.name, details: best.details, price: best.price, reference: best.reference, stores: best.comparedStores,
-    } } : {}),
   };
 }
 
