@@ -457,7 +457,9 @@ async function _runRegeneratePage(
     rowCardAdjust: adjustments.rowCardAdjust,
     totalSlots: layoutTemplate?.total_slots ?? profile.total_slots,
   });
-  if (isPostal) imageBuffer = await stampPostalIdentifier(imageBuffer);
+  if (STORE_NAME === 'manman-akihabara' && page.kind === 'postal') {
+    imageBuffer = await stampPostalIdentifier(imageBuffer);
+  }
 
   // ---- 8. Storage アップロード ----
   // 既存のimage_keyがあればそのまま上書き、なければ新規作成
