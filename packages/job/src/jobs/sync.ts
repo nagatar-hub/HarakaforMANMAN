@@ -39,6 +39,7 @@ import { loadStorePricingSettings } from '../lib/pricing-settings.js';
 import { buildTokyoBuybackSnapshot, TOKYO_BUYBACK_STORE, type TokyoCoverageReplayInput } from './tokyo-buyback-sync.js';
 import { buildTokyoPreparedCards, loadTokyoCardImageMappings } from '../lib/tokyo-normal-cards.js';
 import { fillMissingTokyoImages } from '../lib/tokyo-oripark-images.js';
+import { fillPriorTokyoImages } from '../lib/tokyo-prior-images.js';
 import { loadTokyoHarakaCards } from '../lib/haraka-card-images.js';
 import type {
   Database,
@@ -385,6 +386,8 @@ export async function runSync(): Promise<void> {
       if (!prepared.length) throw new Error('掲載可能な東京商品がありません');
       // Pricing and eligibility are final. Only fill missing artwork on these rows.
       const borrowedImages = await fillMissingTokyoImages(supabase, snapshot, prepared);
+      const priorImages = await fillPriorTokyoImages(supabase, snapshot, prepared);
+      console.log('[sync] Tokyo previously published artwork:', priorImages);
       console.log(`[sync] 東京の画像不足にオリパークの一致画像を使用: ${borrowedImages}件`);
       if (prepared.length !== snapshot.products.length) {
         const included = new Set(prepared.map(card => card.source_shinsoku_id));
