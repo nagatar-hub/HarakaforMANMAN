@@ -2,7 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { fetchMetadataAccessToken, runCloudRunJob } from './cloud-run.js';
 
 type AskProduct = { id:number; name:string; code:string; sources:string[]; aliases:string[] };
-type Input = { franchise:string; grade?:string|null; productType?:string; sourceId?:string;
+type Input = { franchise:string; grade?:string|null; productType?:string; sourceId?:string; source_shinsoku_id?:string|null;
   card_name?:string; name?:string; list_no?:string|null; modelNumber?:string|null; excel_product_id?:string|null };
 const norm=(v:string|null|undefined)=>(v??'').normalize('NFKC').trim().toUpperCase();
 export function matchesAsk(products:AskProduct[],c:Input) {
@@ -10,6 +10,7 @@ export function matchesAsk(products:AskProduct[],c:Input) {
   const code=norm(c.list_no??c.modelNumber), name=norm(c.card_name??c.name);
   const source=c.sourceId??(c.excel_product_id?'kecak:'+c.excel_product_id:'');
   return products.some(p=>(source && p.sources.includes(source)) ||
+    (!!c.source_shinsoku_id && p.sources.includes(c.source_shinsoku_id)) ||
     (code && code===norm(p.code) && p.aliases.some(n=>norm(n)===name)));
 }
 
